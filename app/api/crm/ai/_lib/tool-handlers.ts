@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { associateWisproClient } from "@/app/crm/_lib/wispro-associate";
 import type { WisproSearchResult } from "@/app/crm/_lib/types";
 import { WisproApiError } from "@/app/api/crm/_lib/wispro-api";
+import { identifySaeClientByCedula } from "@/lib/sae/identify";
 import {
   InnoverPaymentsError,
   submitInnoverPayment,
@@ -613,16 +614,54 @@ const handleLookup = async (
       };
     }
 
+    const identified = await identifySaeClientByCedula({
+      supabase: ctx.supabase,
+      cedula: parsed.data.cedula,
+      conversationId: ctx.conversationId,
+      conversationPhone: ctx.customerPhone,
+      whatsappId: ctx.whatsappId,
+    });
+
+    if (!identified.ok || !identified.linked) {
+      return {
+        name: LOOKUP_WISPRO_TOOL,
+        ok: false,
+        response: {
+          ok: false,
+          cedula: identified.cedula,
+          count: 0,
+          linked: false,
+          error: identified.message,
+          hint: "No digas que identificaste la cuenta. Pide verificar la cédula o, si insiste, escalate_to_human.",
+        },
+      };
+    }
+
+    ctx.clientId = identified.clientId;
+    ctx.linkedCedula = identified.cedula;
+    ctx.linkedClientName = identified.name;
+    ctx.linkedDebtUsd = identified.debt;
+
     return {
       name: LOOKUP_WISPRO_TOOL,
       ok: true,
       response: {
         ok: true,
-        cedula: parsed.data.cedula,
-        count: 0,
-        linked: false,
-        matches: [],
-        hint: "Wispro ya no está conectado. No busques ni vincules un abonado allí. Si el cliente envió cédula y comprobante, registra el pago con submit_payment_receipt.",
+        cedula: identified.cedula,
+        count: 1,
+        linked: true,
+        created: identified.created,
+        client_id: identified.clientId,
+        name: identified.name,
+        account_status: identified.account,
+        service_status: identified.status,
+        zone: identified.zone,
+        contracts: identified.contracts,
+        debt: identified.debt,
+        has_debt: identified.hasDebt,
+        hint: identified.created
+          ? "Cliente creado en el CRM y asociado a este chat. Confirma el nombre y el estado. Si hay comprobante, llama submit_payment_receipt."
+          : "Cliente ya existente asociado a este chat. No crees otro. Confirma el nombre y el estado. Si hay comprobante, llama submit_payment_receipt.",
       },
     };
 

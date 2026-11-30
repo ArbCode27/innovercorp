@@ -11,6 +11,7 @@ import {
   parseSaeSecret,
   paymentAmountForSae,
   pickSaeContract,
+  pickSaePerson,
   readAbonado,
   readSaePaymentSnapshot,
   saeContractStatus,
@@ -75,6 +76,41 @@ describe("pickSaeContract", () => {
   it("devuelve none si la cédula no aparece", () => {
     const picked = pickSaeContract([abonado({ cedula: "1111" })], "9999");
     expect(picked.reason).toBe("none");
+  });
+});
+
+describe("pickSaePerson", () => {
+  it("trata varios contratos de la misma cédula CUA como una persona", () => {
+    const person = pickSaePerson(
+      [
+        abonado({
+          nroContrato: "10",
+          cedula: "14743166",
+          estado: "Suspendido",
+          franquiciaNombre: "CUA",
+          nombreAbonado: "Ana",
+        }),
+        abonado({
+          nroContrato: "11",
+          cedula: "14743166",
+          estado: "Activo",
+          franquiciaNombre: "CUA",
+          nombreAbonado: "Ana",
+        }),
+      ],
+      "14.743.166",
+    );
+
+    expect(person?.nroContrato).toBe("11");
+  });
+
+  it("ignora contratos que no son de CUA", () => {
+    expect(
+      pickSaePerson(
+        [abonado({ cedula: "14743166", franquiciaNombre: "Norte", estado: "Activo" })],
+        "14743166",
+      ),
+    ).toBeNull();
   });
 });
 

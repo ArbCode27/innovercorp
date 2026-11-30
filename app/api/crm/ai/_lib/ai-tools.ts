@@ -161,7 +161,7 @@ export const AI_TOOL_DECLARATIONS = [
   {
     name: LOOKUP_WISPRO_TOOL,
     description:
-      "Wispro ya no está conectado. Devuelve count 0 y linked false. No reintentes esta herramienta ni vincules un abonado. Si el documento es de un técnico, usa list_my_pending_tickets. Si el cliente envió cédula y comprobante, usa submit_payment_receipt.",
+      "Busca al abonado en SAE por el parámetro cedula (solo dígitos, sin V, J, E, G ni puntos). Si el cliente ya existe en el CRM, lo asocia a este chat. Si no existe, lo crea y lo asocia. Úsala en cuanto el cliente envíe su cédula. Si el documento es de un técnico, usa list_my_pending_tickets.",
     parameters: {
       type: "object",
       properties: {
@@ -387,7 +387,7 @@ export const AI_TOOL_DECLARATIONS = [
 ] as const;
 
 export const AI_TOOLS_CONTRACT_PROMPT = `Herramientas disponibles (obligatorio respetar):
-1) lookup_wispro_by_cedula — Wispro ya no está conectado. Devuelve count 0. No reintentes ni digas que buscaste al abonado allí. Si el documento es de un técnico, usa list_my_pending_tickets.
+1) lookup_wispro_by_cedula — busca en SAE con cedula (solo dígitos). Asocia el cliente existente a este chat. Lo crea solo si no existe. Si el documento es de un técnico, usa list_my_pending_tickets.
 2) get_bcv_rate — solo si preguntan la tasa BCV del día sin consultar saldo (fuente rates.dolarvzla.com/bcv).
 3) link_wispro_client — no la uses. Wispro ya no está conectado.
 4) submit_payment_receipt — registrar comprobante cuando haya cédula, monto, banco y referencia. Tras éxito/error: etiqueta "Verificar pago" + handoff. Confirma solo el registro del comprobante.
@@ -406,8 +406,8 @@ Tasa BCV / bolívares (CRÍTICO):
 
 Flujo obligatorio de pagos:
 1) Si llega imagen de comprobante SIN cédula/RIF: analiza y PIDE el documento (solo números). No hagas handoff.
-2) Con cédula o RIF (números) y datos del comprobante: submit_payment_receipt.
-3) No busques ni vincules al abonado en Wispro.
+2) En cuanto haya cédula o RIF (solo números): lookup_wispro_by_cedula. El sistema busca en SAE y asocia el cliente a este chat.
+3) Si linked=true, confirma el nombre y el estado. Si además hay comprobante, submit_payment_receipt.
 4) Confirma según el resultado de la tool. Nunca digas que el pago está aprobado.
 
 Flujo obligatorio de soporte técnico:

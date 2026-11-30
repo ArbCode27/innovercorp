@@ -235,6 +235,26 @@ export const pickSaeContract = (
   return { contract: null, contractId: null, reason: "multiple" };
 };
 
+/** Una cédula es una persona, aunque tenga varios contratos. */
+export const pickSaePerson = (
+  items: SaeAbonadoListItem[],
+  cedula: string,
+): SaeAbonadoListItem | null => {
+  const digits = digitsOnly(cedula);
+  if (!digits) return null;
+
+  const matches = items.filter(
+    (item) =>
+      digitsOnly(item.cedula) === digits &&
+      isSaeImportFranchise(item.franquiciaNombre) &&
+      Boolean(String(item.nombreAbonado || "").trim() || item.abonadoId || item.nroContrato),
+  );
+  if (!matches.length) return null;
+
+  const active = matches.filter((item) => saeContractStatus(item.estado) === "Activo");
+  return active[0] || matches[0];
+};
+
 export const compactBankToken = (value: string) =>
   value
     .normalize("NFD")
