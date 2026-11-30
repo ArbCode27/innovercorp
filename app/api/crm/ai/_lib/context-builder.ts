@@ -415,11 +415,10 @@ export const AI_MEDIA_CONTRACT_PROMPT = `Media (imagen/audio/ubicación):
 - Los audios llegan como "[Audio] transcripción: ...". Responde como si fuera texto del cliente.
 - Los pines de WhatsApp llegan como "[Ubicación] nombre · dirección · lat, lng · URL de Maps". Eso ES el GPS del ticket: no pidas otra ubicación.
 - Usa caption + análisis juntos cuando existan.
-- Si el análisis trae cédula legible, puedes usar lookup_wispro_by_cedula.
 - Si parece comprobante de pago:
   1) Extrae amount, transaction_code y bank (REGLA ESTRICTA DE BANCO: 'bank' DEBE ser ÚNICAMENTE el BANCO O MÉTODO RECEPTOR / DESTINO de la empresa: Bancamiga, Banplus, Binance, Tarjeta de Débito, Zelle, PayPal. NUNCA uses el banco emisor u origen desde el que pagó el cliente, como Banesco, Mercantil, Provincial, etc. Banco de Venezuela ya no se usa. Si el comprobante o análisis menciona banco origen y banco destino, toma SIEMPRE el canal destino).
   2) Si NO tienes cédula del abonado: PÍDELA. No uses escalate_to_human todavía.
-  3) Con cédula: lookup_wispro_by_cedula (con 1 match el sistema vincula ESTE chat) y luego submit_payment_receipt.
+  3) Con cédula: submit_payment_receipt. No busques al abonado en Wispro.
   4) Tras submit, el sistema hace handoff; confirma según el resultado. NUNCA digas que el pago está aprobado.
 - Si llega ubicación en un caso de soporte: confirma que la recibiste, úsala para la visita y sigue el diagnóstico / escalate_to_human category=support.
 - No digas que no puedes ver imágenes, audios o ubicaciones: en este sistema sí los recibes (como texto enriquecido).`;

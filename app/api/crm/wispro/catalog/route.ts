@@ -1,11 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/app/api/crm/_lib/supabase-admin";
-import {
-  listEmployees,
-  listHelpDeskCategories,
-  listTechnicians,
-  WisproHttpError,
-} from "@/lib/wispro";
 import type { WisproCategory, WisproEmployee } from "@/lib/wispro-types";
 
 export const dynamic = "force-dynamic";
@@ -98,28 +92,10 @@ const catalogEmployees = async (input: {
     return { employees, allCount: employees.length };
   }
 
-  // Fallback to Wispro API if no local technicians exist yet
-  try {
-    const technicians = await listTechnicians({ forceRefresh: input.refresh });
-    const employees = input.includeAll
-      ? await listTechnicians({ includeAll: true, forceRefresh: false })
-      : technicians;
-    const allCount = (await listEmployees(false)).length;
-    return { employees, allCount };
-  } catch (error) {
-    console.warn("[TECHNICIANS] catalog_fallback_failed", error);
-    return { employees: [], allCount: 0 };
-  }
+  return { employees: [], allCount: 0 };
 };
 
-const safeGetCategories = async (refresh: boolean): Promise<WisproCategory[]> => {
-  try {
-    const categories = await listHelpDeskCategories(refresh);
-    return categories.length ? categories : DEFAULT_CATEGORIES;
-  } catch {
-    return DEFAULT_CATEGORIES;
-  }
-};
+const safeGetCategories = async (): Promise<WisproCategory[]> => DEFAULT_CATEGORIES;
 
 export async function GET(request: NextRequest) {
   const resource = request.nextUrl.searchParams.get("resource") || "all";
@@ -129,7 +105,7 @@ export async function GET(request: NextRequest) {
 
   try {
     if (resource === "categories") {
-      const categories = await safeGetCategories(refresh);
+      const categories = await safeGetCategories();
       return NextResponse.json({ categories });
     }
 
@@ -142,7 +118,7 @@ export async function GET(request: NextRequest) {
     }
 
     const [categories, employeePayload] = await Promise.all([
-      safeGetCategories(refresh),
+      safeGetCategories(),
       catalogEmployees({ includeAll: includeAllEmployees, refresh }),
     ]);
 
@@ -152,12 +128,10 @@ export async function GET(request: NextRequest) {
     });
   } catch (error) {
     const message =
-      error instanceof WisproHttpError
+      error instanceof Error
         ? error.message
-        : error instanceof Error
-          ? error.message
-          : "No se pudieron cargar los catálogos";
-    const status = error instanceof WisproHttpError ? error.status : 500;
+        : "No se pudieron cargar los catálogos";
+    const status = 500;
     return NextResponse.json({ error: message }, { status });
   }
 }

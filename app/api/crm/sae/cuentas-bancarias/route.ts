@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isAllowedCollectionAccount } from "@/app/crm/_lib/payments";
 import { fetchSaeBankAccounts } from "@/lib/sae/http";
 import { loadSaeCredentials } from "@/lib/sae/store";
 import { requireCrmSession } from "../../_lib/crm-session";
@@ -15,7 +16,9 @@ export const GET = async (request: NextRequest) => {
   }
 
   try {
-    const data = await fetchSaeBankAccounts(loaded.credentials);
+    const data = (await fetchSaeBankAccounts(loaded.credentials)).filter((account) =>
+      isAllowedCollectionAccount(account),
+    );
     return NextResponse.json({ success: true, data });
   } catch (error) {
     return NextResponse.json(

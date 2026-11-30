@@ -159,6 +159,44 @@ export const normalizeReceptorBank = (
   return text;
 };
 
+export const OFFICIAL_RECEPTOR_BANKS = [
+  "Bancamiga",
+  "Banplus",
+  "Binance",
+  "Tarjeta de Débito",
+  "Zelle",
+  "PayPal",
+] as const;
+
+export type OfficialReceptorBank = (typeof OFFICIAL_RECEPTOR_BANKS)[number];
+
+export const officialReceptorBank = (
+  raw: string | null | undefined,
+): OfficialReceptorBank | null => {
+  const normalized = normalizeReceptorBank(raw);
+  if (!normalized) return null;
+  return (OFFICIAL_RECEPTOR_BANKS as readonly string[]).includes(normalized)
+    ? (normalized as OfficialReceptorBank)
+    : null;
+};
+
+export const isUsableBankAccountNumber = (value: string | null | undefined) => {
+  const digits = String(value || "").replace(/\D/g, "");
+  return digits.length >= 10 && !/^0+$/.test(digits);
+};
+
+export const isAllowedCollectionAccount = (account: {
+  banco?: string | null;
+  numero_cuenta?: string | null;
+}) => {
+  const receptor = officialReceptorBank(account.banco);
+  if (!receptor) return false;
+  if (receptor === "Bancamiga" || receptor === "Banplus") {
+    return isUsableBankAccountNumber(account.numero_cuenta);
+  }
+  return true;
+};
+
 const isExcludedFromAnalytics = (bank: string): boolean => {
   const lower = bank.toLowerCase();
   return (

@@ -258,7 +258,7 @@ export const ConversationPanel = ({
           onOpenCreateCaso={() => setIsCasoDialogOpen(true)}
         />
         {showUnknownBanner ? (
-          <UnknownClientBanner onOpenWispro={() => setIsWisproDialogOpen(true)} />
+          <UnknownClientBanner />
         ) : null}
         <ConversationMessages
           messages={messages}
@@ -300,15 +300,6 @@ export const ConversationPanel = ({
             agents={agents}
             className="block h-full w-full border-l-0 bg-transparent lg:hidden"
             onToggleLabel={onQuickToggleLabel}
-            onOpenWispro={() => setIsWisproDialogOpen(true)}
-            onUnlinkWispro={
-              isWisproLinked ? () => setIsUnlinkDialogOpen(true) : undefined
-            }
-            isUnlinkingWispro={isUnlinkingWispro}
-            onCreatePaymentPromise={
-              isWisproLinked ? () => setIsPromiseDialogOpen(true) : undefined
-            }
-            isCreatingPaymentPromise={isCreatingPaymentPromise}
             onOpenCreateCaso={() => setIsCasoDialogOpen(true)}
           />
         </SheetContent>
@@ -321,15 +312,6 @@ export const ConversationPanel = ({
         openCasos={openCasos}
         agents={agents}
         onToggleLabel={onQuickToggleLabel}
-        onOpenWispro={() => setIsWisproDialogOpen(true)}
-        onUnlinkWispro={
-          isWisproLinked ? () => setIsUnlinkDialogOpen(true) : undefined
-        }
-        isUnlinkingWispro={isUnlinkingWispro}
-        onCreatePaymentPromise={
-          isWisproLinked ? () => setIsPromiseDialogOpen(true) : undefined
-        }
-        isCreatingPaymentPromise={isCreatingPaymentPromise}
         onOpenCreateCaso={() => setIsCasoDialogOpen(true)}
       />
 

@@ -1,12 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { z } from "zod";
-import {
-  createWisproInvoicingPayment,
-  listPendingInvoicesForClient,
-  resolvePlanPriceForClient,
-} from "@/app/api/crm/_lib/wispro-api";
-import { matchInvoicesToPaymentAmount } from "@/app/api/crm/_lib/wispro-invoice-match";
 import { resolveLinkedClientIdentity } from "@/app/crm/_lib/client-profile-utils";
 import { normalizeReceptorBank } from "@/app/crm/_lib/payments";
 import { getCrmSettings } from "@/app/api/crm/_lib/crm-settings";
@@ -244,97 +238,7 @@ export async function POST(req: NextRequest) {
     let externalPaymentId: string | null = null;
     let externalApiStatus: number | null = null;
     let paymentStatus = registerInWispro ? "APROBADO" : "EN_PROCESO";
-    let wisproInvoiceMatchMeta: Record<string, unknown> | null = null;
-
-    // 4. Register in Wispro if requested
-    if (registerInWispro) {
-      if (!clientIdentity.linked || !clientIdentity.wisproId) {
-        return NextResponse.json(
-          {
-            error:
-              "El cliente no está vinculado a Wispro. Vincúlalo primero o desmarca 'Registrar en Wispro'.",
-          },
-          { status: 409 },
-        );
-      }
-
-      if (!clientIdentity.cedula) {
-        return NextResponse.json(
-          {
-            error:
-              "El cliente no tiene cédula registrada. Vuelve a asociarlo a Wispro antes de registrar el pago.",
-          },
-          { status: 409 },
-        );
-      }
-
-      try {
-        let pendingInvoices: Awaited<ReturnType<typeof listPendingInvoicesForClient>> = [];
-        try {
-          pendingInvoices = await listPendingInvoicesForClient({
-            wisproClientId: clientIdentity.wisproId,
-            cedula: clientIdentity.cedula,
-          });
-        } catch (invoiceErr) {
-          console.warn("[MANUAL_REGISTER] list_pending_invoices_soft_fail", invoiceErr);
-        }
-
-        const planAmount = await resolvePlanPriceForClient({
-          wisproClientId: clientIdentity.wisproId,
-        }).catch(() => null);
-
-        const match = matchInvoicesToPaymentAmount(
-          pendingInvoices.map((inv) => ({
-            id: inv.id,
-            balance: inv.balance,
-            amount: inv.amount,
-            issuedAt: inv.issued_at,
-            firstDueDate: inv.first_due_date,
-            invoiceNumber: inv.invoice_number,
-            state: inv.state,
-          })),
-          amountUsd,
-          { fallbackExpected: planAmount },
-        );
-
-        wisproInvoiceMatchMeta = {
-          attempted_at: new Date().toISOString(),
-          strategy: match.strategy,
-          invoice_ids: match.invoiceIds,
-          matched_amount: match.matchedAmount,
-          post_amount: match.postAmount,
-          invoices: match.invoices,
-        };
-
-        const postAmount = match.postAmount || amountUsd;
-        const wisproCreated = await createWisproInvoicingPayment({
-          clientId: clientIdentity.wisproId,
-          amount: postAmount,
-          paymentDate,
-          transactionCode: cleanTransactionCode,
-          comment:
-            comment?.trim() ||
-            `Pago registrado desde CRM por asesor ${agent.name || agent.id}`,
-          invoiceIds: match.invoiceIds,
-        });
-
-        wisproPaymentResult = wisproCreated;
-        externalPaymentId = wisproCreated.id;
-        externalApiStatus = 200;
-        paymentStatus = "APROBADO";
-      } catch (wisproErr) {
-        console.error("[MANUAL_REGISTER] wispro_payment_failed", wisproErr);
-        return NextResponse.json(
-          {
-            error:
-              wisproErr instanceof Error
-                ? wisproErr.message
-                : "No se pudo registrar el pago en Wispro",
-          },
-          { status: 502 },
-        );
-      }
-    }
+    const wisproInvoiceMatchMeta: Record<string, unknown> | null = null;
 
     // 5. Upsert into crm_payments
     let existingPaymentQuery: { data: { id: string; receipt_metadata?: Record<string, unknown> | null } | null } = { data: null };

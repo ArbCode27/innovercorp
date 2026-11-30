@@ -143,19 +143,18 @@ export const resolveLinkedClientIdentity = (
     wispro_id?: string | null;
     name?: string | null;
     envoicing?: string | null;
+    cedula?: string | null;
   } | null | undefined,
 ): LinkedClientIdentity => {
   const wisproId = String(client?.wispro_id || "").trim() || null;
-  if (!wisproId) {
-    return { linked: false, wisproId: null, cedula: null, name: null };
-  }
-
   const snapshot = readLinkedSnapshot(client?.envoicing);
+  const cedula = snapshot.cedula || digitsOnly(client?.cedula);
+  const name = snapshot.name || client?.name?.trim() || null;
   return {
-    linked: true,
+    linked: Boolean(name || cedula),
     wisproId,
-    cedula: snapshot.cedula,
-    name: snapshot.name || client?.name?.trim() || null,
+    cedula,
+    name,
   };
 };
 
@@ -164,7 +163,7 @@ export const getManualPaymentBlockReason = (
 ) => {
   const identity = resolveLinkedClientIdentity(client);
   if (!identity.linked) {
-    return "Vincula el cliente antes de registrar el pago";
+    return "Selecciona un cliente del CRM antes de registrar el pago";
   }
   if (!identity.cedula) {
     return "El cliente vinculado no tiene cédula en la base de datos";

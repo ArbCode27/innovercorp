@@ -146,7 +146,7 @@ export const CreatePaymentDialog = ({
       }
     } catch (err) {
       toast.error(
-        err instanceof Error ? err.message : "Error al buscar el cliente en Wispro",
+        err instanceof Error ? err.message : "Error al buscar el cliente",
       );
     } finally {
       setIsSearching(false);
@@ -268,7 +268,7 @@ export const CreatePaymentDialog = ({
 
       toast.success(
         registerInWispro
-          ? `Pago registrado y aplicado en Wispro con éxito (Ref: ${cleanRef})`
+          ? `Pago aprobado en el CRM (Ref: ${cleanRef})`
           : `Pago registrado en la bandeja del CRM (Ref: ${cleanRef})`,
       );
 
@@ -548,16 +548,16 @@ export const CreatePaymentDialog = ({
               <div className="flex items-center justify-between">
                 <div className="flex flex-col">
                   <span className="text-xs font-medium text-foreground">
-                    Registrar en Wispro inmediatamente
+                    Aprobar en el CRM
                   </span>
                   <span className="text-[11px] text-muted-foreground">
-                    Aplica automáticamente el pago a las facturas pendientes del abonado.
+                    Guarda el pago como aprobado en la bandeja del CRM.
                   </span>
                 </div>
                 <Switch
                   checked={registerInWispro}
                   onCheckedChange={setRegisterInWispro}
-                  aria-label="Registrar en Wispro inmediatamente"
+                  aria-label="Aprobar en el CRM"
                 />
               </div>
 
@@ -601,7 +601,7 @@ export const CreatePaymentDialog = ({
               ) : (
                 <>
                   <CheckCircle2 className="size-4" aria-hidden="true" />
-                  {registerInWispro ? "Confirmar y Registrar en Wispro" : "Guardar en Bandeja"}
+                  {registerInWispro ? "Confirmar y aprobar" : "Guardar en bandeja"}
                 </>
               )}
             </Button>

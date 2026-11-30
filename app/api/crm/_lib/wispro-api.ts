@@ -99,77 +99,13 @@ const extractDataObject = (payload: unknown): Record<string, unknown> | null => 
 };
 
 const wisproGet = async (
-  path: string,
-  query: Record<string, string>,
+  _path: string,
+  _query: Record<string, string>,
 ): Promise<unknown> => {
-  const { token, baseUrl } = getWisproConfig();
-  const url = new URL(`${baseUrl}${path.startsWith("/") ? path : `/${path}`}`);
-
-  for (const [key, value] of Object.entries(query)) {
-    url.searchParams.set(key, value);
-  }
-
-  let response: Response;
-  try {
-    response = await fetch(url, {
-      method: "GET",
-      headers: {
-        Accept: "application/json",
-        Authorization: token,
-      },
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      cache: "no-store",
-    });
-  } catch (error) {
-    console.error(`${LOG_PREFIX} request_failed`, {
-      path,
-      error: error instanceof Error ? error.message : error,
-    });
-    throw new WisproApiError("No se pudo conectar con Wispro", {
-      status: 502,
-      code: "upstream",
-      cause: error,
-    });
-  }
-
-  const rawBody = await response.text();
-  let payload: unknown = null;
-
-  if (rawBody) {
-    try {
-      payload = JSON.parse(rawBody);
-    } catch {
-      console.error(`${LOG_PREFIX} invalid_json`, {
-        path,
-        status: response.status,
-      });
-      throw new WisproApiError("La respuesta de Wispro no es válida", {
-        status: 502,
-        code: "invalid_response",
-      });
-    }
-  }
-
-  if (response.status === 401 || response.status === 403) {
-    console.error(`${LOG_PREFIX} unauthorized`, { path, status: response.status });
-    throw new WisproApiError("Wispro rechazó las credenciales de API", {
-      status: 502,
-      code: "unauthorized",
-    });
-  }
-
-  if (!response.ok) {
-    console.error(`${LOG_PREFIX} upstream_error`, {
-      path,
-      status: response.status,
-    });
-    throw new WisproApiError("No se pudo consultar Wispro. Intenta de nuevo.", {
-      status: 502,
-      code: "upstream",
-    });
-  }
-
-  return payload;
+  throw new WisproApiError("Wispro ya no está conectado a este CRM", {
+    status: 410,
+    code: "config",
+  });
 };
 
 /**
@@ -212,114 +148,13 @@ export const getClientCurrentAccount = async (
 };
 
 const wisproPost = async (
-  path: string,
-  body: Record<string, unknown>,
+  _path: string,
+  _body: Record<string, unknown>,
 ): Promise<unknown> => {
-  const requestBodyLog = { ...body };
-  const { token, baseUrl } = getWisproConfig();
-  const url = `${baseUrl}${path.startsWith("/") ? path : `/${path}`}`;
-
-  let response: Response;
-  try {
-    response = await fetch(url, {
-      method: "POST",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
-        Authorization: token,
-      },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      cache: "no-store",
-    });
-  } catch (error) {
-    console.error(`${LOG_PREFIX} post_failed`, {
-      path,
-      body: requestBodyLog,
-      error: error instanceof Error ? error.message : error,
-    });
-    throw new WisproApiError("No se pudo conectar con Wispro", {
-      status: 502,
-      code: "upstream",
-      cause: error,
-    });
-  }
-
-  const rawBody = await response.text();
-  let payload: unknown = null;
-
-  if (rawBody) {
-    try {
-      payload = JSON.parse(rawBody);
-    } catch {
-      console.error(`${LOG_PREFIX} post_invalid_json`, {
-        path,
-        body: requestBodyLog,
-        status: response.status,
-      });
-      throw new WisproApiError("La respuesta de Wispro no es válida", {
-        status: 502,
-        code: "invalid_response",
-      });
-    }
-  }
-
-  if (response.status === 401 || response.status === 403) {
-    console.error(`${LOG_PREFIX} post_unauthorized`, {
-      path,
-      body: requestBodyLog,
-      status: response.status,
-    });
-    throw new WisproApiError("Wispro rechazó las credenciales de API", {
-      status: 502,
-      code: "unauthorized",
-    });
-  }
-
-  if (!response.ok) {
-    const message =
-      payload &&
-      typeof payload === "object" &&
-      "message" in payload &&
-      typeof (payload as { message?: unknown }).message === "string"
-        ? String((payload as { message: string }).message)
-        : "No se pudo completar la operación en Wispro";
-
-    console.error(`${LOG_PREFIX} post_upstream_error`, {
-      path,
-      body: requestBodyLog,
-      status: response.status,
-      message,
-    });
-    throw new WisproApiError(message, {
-      status: response.status >= 400 && response.status < 600 ? response.status : 502,
-      code: "upstream",
-    });
-  }
-
-  if (payload && typeof payload === "object") {
-    const status = Number((payload as { status?: unknown }).status);
-    if (Number.isFinite(status) && status >= 400) {
-      const message =
-        "message" in payload &&
-        typeof (payload as { message?: unknown }).message === "string"
-          ? String((payload as { message: string }).message)
-          : "Wispro no pudo completar la operación";
-
-      console.error(`${LOG_PREFIX} post_body_error`, {
-        path,
-        body: requestBodyLog,
-        status,
-        message,
-      });
-      throw new WisproApiError(message, {
-        status,
-        code: status === 401 || status === 403 ? "unauthorized" : "upstream",
-      });
-    }
-  }
-
-  return payload;
+  throw new WisproApiError("Wispro ya no está conectado a este CRM", {
+    status: 410,
+    code: "config",
+  });
 };
 
 export type WisproContract = {

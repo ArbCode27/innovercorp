@@ -5,22 +5,10 @@ import {
   CRM_PAYMENT_STATUSES,
   approveCrmPayment,
   getCrmPaymentById,
-  isCrmPaymentReadyForApproval,
   listCrmPayments,
-  markCrmPaymentApprovalError,
   rejectCrmPayment,
   updateCrmPaymentDetails,
 } from "@/app/api/crm/_lib/crm-payments";
-import {
-  createWisproInvoicingPayment,
-  latestInvoiceCacheKeyForPayment,
-  listPendingInvoicesForClient,
-  resolveLatestPendingInvoiceDate,
-  resolvePendingInvoiceSnapshotsForClients,
-  resolvePlanPriceForClient,
-  type PendingInvoiceSnapshot,
-} from "@/app/api/crm/_lib/wispro-api";
-import { matchInvoicesToPaymentAmount } from "@/app/api/crm/_lib/wispro-invoice-match";
 import { resolveComparisonExpected } from "@/app/crm/_lib/payment-amount-compare";
 import { getPaymentApprovedAt } from "@/app/crm/_lib/payments";
 import { getCrmSettings } from "@/app/api/crm/_lib/crm-settings";
@@ -123,40 +111,15 @@ const readInvoiceSnapshotFromMetadata = (
 const enrichPaymentsWithLatestInvoiceDate = async (
   payments: Awaited<ReturnType<typeof listCrmPayments>>["payments"],
 ): Promise<PaymentWithLatestInvoice[]> => {
-  const needsLiveLookup = payments.filter((payment) => {
-    const fromMeta = readInvoiceSnapshotFromMetadata(payment.receipt_metadata);
-    if (fromMeta.expectedAmount != null && fromMeta.planAmount != null) {
-      return false;
-    }
-    const openForReview =
-      payment.status === "RECIBIDO" ||
-      payment.status === "EN_PROCESO" ||
-      payment.status === "ERROR";
-    if (!openForReview) return false;
-    return Boolean(latestInvoiceCacheKeyForPayment(payment));
-  });
-
-  const snapshotByKey =
-    needsLiveLookup.length > 0
-      ? await resolvePendingInvoiceSnapshotsForClients(
-          needsLiveLookup.map((payment) => ({
-            wisproClientId: payment.wispro_client_id,
-            cedula: payment.cedula,
-          })),
-        )
-      : new Map<string, PendingInvoiceSnapshot>();
-
   return payments.map((payment) => {
     const fromMeta = readInvoiceSnapshotFromMetadata(payment.receipt_metadata);
-    const key = latestInvoiceCacheKeyForPayment(payment);
-    const live = key ? snapshotByKey.get(key) : undefined;
-    const invoiceExpected = fromMeta.expectedAmount ?? live?.expectedAmount ?? null;
-    const planAmount = fromMeta.planAmount ?? live?.planAmount ?? null;
+    const invoiceExpected = fromMeta.expectedAmount;
+    const planAmount = fromMeta.planAmount;
 
     return {
       ...payment,
       approved_at: getPaymentApprovedAt(payment),
-      latest_invoice_date: fromMeta.date || live?.date || null,
+      latest_invoice_date: fromMeta.date,
       plan_amount: planAmount,
       expected_amount: resolveComparisonExpected(invoiceExpected, planAmount),
     };
@@ -598,6 +561,7 @@ export async function PATCH(req: NextRequest) {
     }
 
     const isManualApproval =
+      parsed.data.action === "approve" ||
       parsed.data.action === "approve_manual" ||
       Boolean(parsed.data.skip_wispro);
 
@@ -661,240 +625,6 @@ export async function PATCH(req: NextRequest) {
         assigned_agent_name: ownership.agentName,
         assign_skip_reason: ownership.skipReason,
       });
-    }
-
-    if (currentPayment.status === "RECIBIDO") {
-      return NextResponse.json(
-        { error: "El comprobante aún no tiene todos los datos para aprobarlo" },
-        { status: 400 },
-      );
-    }
-
-    if (!isCrmPaymentReadyForApproval(currentPayment)) {
-      return NextResponse.json(
-        {
-          error:
-            "Faltan cédula, monto, banco, referencia o cliente Wispro para aprobar",
-        },
-        { status: 400 },
-      );
-    }
-
-    if (!currentPayment.wispro_client_id) {
-      return NextResponse.json(
-        { error: "El pago no tiene cliente Wispro vinculado" },
-        { status: 400 },
-      );
-    }
-
-    try {
-      let invoiceMatchMeta: Record<string, unknown> = {
-        attempted_at: new Date().toISOString(),
-        strategy: "none",
-        invoice_ids: [],
-      };
-      let invoiceIds: string[] = [];
-      let postAmount = Number(currentPayment.amount);
-      const planAmount = await resolvePlanPriceForClient({
-        wisproClientId: currentPayment.wispro_client_id,
-        cedula: currentPayment.cedula,
-      }).catch((error) => {
-        console.warn("[CRM_PAYMENTS] plan_price_soft_failed", {
-          paymentId: currentPayment.id,
-          wisproClientId: currentPayment.wispro_client_id,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return null;
-      });
-
-      try {
-        let pendingInvoices: Awaited<
-          ReturnType<typeof listPendingInvoicesForClient>
-        > = [];
-        try {
-          pendingInvoices = await listPendingInvoicesForClient({
-            wisproClientId: currentPayment.wispro_client_id,
-            cedula: currentPayment.cedula,
-          });
-        } catch (invoiceError) {
-          console.warn("[CRM_PAYMENTS] invoice_match_soft_failed", {
-            paymentId: currentPayment.id,
-            wisproClientId: currentPayment.wispro_client_id,
-            error:
-              invoiceError instanceof Error
-                ? invoiceError.message
-                : "No se pudieron consultar facturas pendientes",
-          });
-        }
-
-        const latestInvoiceDate =
-          resolveLatestPendingInvoiceDate(pendingInvoices);
-        const match = matchInvoicesToPaymentAmount(
-          pendingInvoices.map((invoice) => ({
-            id: invoice.id,
-            balance: invoice.balance,
-            amount: invoice.amount,
-            issuedAt: invoice.issued_at,
-            firstDueDate: invoice.first_due_date,
-            invoiceNumber: invoice.invoice_number,
-            state: invoice.state,
-          })),
-          Number(currentPayment.amount),
-          { fallbackExpected: planAmount },
-        );
-        invoiceIds = match.invoiceIds;
-        postAmount = match.postAmount;
-        const matchedById = new Map(
-          pendingInvoices.map((invoice) => [invoice.id, invoice]),
-        );
-        invoiceMatchMeta = {
-          attempted_at: new Date().toISOString(),
-          strategy: match.strategy,
-          invoice_ids: match.invoiceIds,
-          matched_amount: match.matchedAmount,
-          unmatched_amount: match.unmatchedAmount,
-          expected_amount: match.expectedAmount,
-          plan_amount: planAmount,
-          remaining: match.remaining,
-          credit: match.credit,
-          rounded: match.rounded,
-          post_amount: match.postAmount,
-          extra_invoice_count: match.extraInvoiceCount,
-          open_invoices_count: pendingInvoices.length,
-          latest_invoice_date: latestInvoiceDate,
-          invoices: match.invoices.map((item) => ({
-            ...item,
-            issued_at: matchedById.get(item.id)?.issued_at ?? null,
-          })),
-        };
-      } catch (invoiceError) {
-        invoiceMatchMeta = {
-          attempted_at: new Date().toISOString(),
-          strategy: "none",
-          invoice_ids: [],
-          latest_invoice_date: null,
-          plan_amount: planAmount,
-          error:
-            invoiceError instanceof Error
-              ? invoiceError.message
-              : "No se pudieron consultar facturas pendientes",
-        };
-        console.warn("[CRM_PAYMENTS] invoice_match_soft_failed", {
-          paymentId: currentPayment.id,
-          wisproClientId: currentPayment.wispro_client_id,
-          error: invoiceMatchMeta.error,
-        });
-      }
-
-      const latestInvoiceDate =
-        typeof invoiceMatchMeta.latest_invoice_date === "string"
-          ? invoiceMatchMeta.latest_invoice_date
-          : null;
-
-      const paymentForApprove = {
-        ...currentPayment,
-        receipt_metadata: {
-          ...(currentPayment.receipt_metadata || {}),
-          latest_invoice_date: latestInvoiceDate,
-          expected_amount:
-            typeof invoiceMatchMeta.expected_amount === "number"
-              ? invoiceMatchMeta.expected_amount
-              : planAmount,
-          plan_amount: planAmount,
-          wispro_invoice_match: invoiceMatchMeta,
-        },
-      };
-
-      const roundedToInvoice = Boolean(
-        invoiceMatchMeta.rounded && invoiceIds.length,
-      );
-      const roundedToPlan = Boolean(
-        invoiceMatchMeta.rounded && !invoiceIds.length,
-      );
-
-      const wisproPayment = await createWisproInvoicingPayment({
-        clientId: currentPayment.wispro_client_id,
-        amount: postAmount,
-        paymentDate: currentPayment.payment_date,
-        transactionCode: currentPayment.transaction_code,
-        invoiceIds,
-        comment: [
-          "Pago aprobado desde CRM",
-          `Banco: ${currentPayment.bank}`,
-          `Referencia: ${currentPayment.transaction_code}`,
-          currentPayment.comment ? `Comentario: ${currentPayment.comment}` : null,
-          roundedToInvoice ? "Monto redondeado a la factura (±0.15 USD)" : null,
-          roundedToPlan ? "Monto redondeado al plan (±0.15 USD)" : null,
-          typeof invoiceMatchMeta.credit === "number" && invoiceMatchMeta.credit > 0
-            ? `Saldo a favor: ${invoiceMatchMeta.credit}`
-            : null,
-          invoiceIds.length
-            ? `Facturas: ${invoiceIds.join(", ")}`
-            : "Sin facturas vinculadas (crédito a cuenta)",
-        ]
-          .filter(Boolean)
-          .join(" | "),
-      });
-
-      const payment = await approveCrmPayment(supabase, {
-        payment: paymentForApprove,
-        wisproPayment,
-      });
-
-      const ownership = await applyPaymentReviewOwnership(supabase, {
-        paymentId: currentPayment.id,
-        conversationId:
-          payment?.conversation_id ?? currentPayment.conversation_id,
-        clientId: payment?.client_id ?? currentPayment.client_id,
-        agentId: parsed.data.agent_id,
-        action: "approve",
-      });
-
-      try {
-        await notifyClientPaymentApproved(supabase, {
-          payment: payment || currentPayment,
-          conversationId:
-            ownership.conversationId ?? currentPayment.conversation_id,
-        });
-      } catch (notificationError) {
-        await patchPaymentReceiptMetadata(supabase, currentPayment.id, {
-          payment_loaded_notification_error:
-            notificationError instanceof Error
-              ? notificationError.message
-              : "No se pudo notificar por WhatsApp",
-          payment_loaded_notification_error_at: new Date().toISOString(),
-        });
-      }
-
-      return NextResponse.json({
-        ok: true,
-        payment,
-        wisproPayment,
-        conversation_id: ownership.conversationId,
-        assigned: ownership.assigned,
-        assigned_agent_id: ownership.agentId,
-        assigned_agent_name: ownership.agentName,
-        assign_skip_reason: ownership.skipReason,
-      });
-    } catch (approvalError) {
-      const message =
-        approvalError instanceof Error
-          ? approvalError.message
-          : "No se pudo registrar el pago en Wispro";
-
-      const payment = await markCrmPaymentApprovalError(supabase, {
-        paymentId: currentPayment.id,
-        message,
-      });
-
-      return NextResponse.json(
-        {
-          ok: false,
-          error: message,
-          payment,
-        },
-        { status: 502 },
-      );
     }
 
   } catch (error) {

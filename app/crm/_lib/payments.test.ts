@@ -3,8 +3,10 @@ import {
   buildPaymentBankStats,
   formatPlanAmountLabel,
   getPaymentApprovedAt,
+  isAllowedCollectionAccount,
   isPaymentReadyForManualApproval,
   normalizeReceptorBank,
+  officialReceptorBank,
 } from "./payments";
 
 describe("formatPlanAmountLabel", () => {
@@ -64,6 +66,44 @@ describe("normalizeReceptorBank", () => {
     expect(normalizeReceptorBank("")).toBeNull();
     expect(normalizeReceptorBank("   ")).toBeNull();
     expect(normalizeReceptorBank("BNC")).toBe("BNC");
+  });
+});
+
+describe("official collection accounts", () => {
+  it("keeps only the receptor banks from the prompt", () => {
+    expect(officialReceptorBank("Bancamiga")).toBe("Bancamiga");
+    expect(officialReceptorBank("Banplus")).toBe("Banplus");
+    expect(officialReceptorBank("BANESCO")).toBeNull();
+    expect(officialReceptorBank("SOFITASA")).toBeNull();
+    expect(officialReceptorBank("PROVINCIAL")).toBeNull();
+    expect(officialReceptorBank("VENEZUELA")).toBeNull();
+  });
+
+  it("drops placeholder and non-receptor SAE accounts", () => {
+    expect(
+      isAllowedCollectionAccount({
+        banco: "Bancamiga",
+        numero_cuenta: "0172015114415187605",
+      }),
+    ).toBe(true);
+    expect(
+      isAllowedCollectionAccount({
+        banco: "BANESCO",
+        numero_cuenta: "00000000000000000000",
+      }),
+    ).toBe(false);
+    expect(
+      isAllowedCollectionAccount({
+        banco: "VENEZUELA",
+        numero_cuenta: "01020120980000054959",
+      }),
+    ).toBe(false);
+    expect(
+      isAllowedCollectionAccount({
+        banco: "Bancamiga",
+        numero_cuenta: "00000000000000000000",
+      }),
+    ).toBe(false);
   });
 });
 

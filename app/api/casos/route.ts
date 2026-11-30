@@ -1,10 +1,6 @@
 import { randomUUID } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
-import {
-  listTechnicians,
-  retryCasoSteps,
-  WisproHttpError,
-} from "@/lib/wispro";
+import { WisproHttpError } from "@/lib/wispro";
 import {
   createCasoSchema,
   manageCasoSchema,
@@ -86,12 +82,7 @@ const resolveEmployee = async (employeeId?: string | null) => {
     console.warn("[CASOS] resolve_crm_technician_failed", error);
   }
 
-  try {
-    const employees = await listTechnicians();
-    return employees.find((item) => item.id === employeeId) || null;
-  } catch {
-    return null;
-  }
+  return null;
 };
 
 const buildFichaInput = async (
@@ -347,58 +338,13 @@ export async function PATCH(request: NextRequest) {
       );
     }
 
-    const input = parsed.data as RetryCasoInput;
-    let existing = null;
-    try {
-      existing = await getCrmWisproCasoByIssueId(getSupabaseAdmin(), input.ticketId);
-    } catch (error) {
-      console.error("[CASOS] load_ficha_on_retry_failed", error);
-    }
-    const result = await retryCasoSteps({
-      ticketId: input.ticketId,
-      existingOrderId: input.existingOrderId,
-      order:
-        input.generateOrder && !input.existingOrderId
-          ? {
-              kind: input.kind,
-              description: input.orderDescription,
-              ticketId: input.ticketId,
-              contractId: input.contractId,
-              startAt: input.startAt,
-              endAt: input.endAt,
-              gps: hasGps(input.gps) ? input.gps : null,
-            }
-          : null,
-    });
-
-    const withFicha = await persistFicha(result, {
-      ...input,
-      conversationId: input.conversationId ?? existing?.conversationId ?? null,
-      crmClientId: input.crmClientId ?? existing?.crmClientId ?? null,
-      clientId: existing?.wisproClientId ?? null,
-      clientName: input.clientName ?? existing?.clientName ?? null,
-      clientPhone: input.clientPhone ?? existing?.clientPhone ?? null,
-      cause: input.cause ?? existing?.cause ?? null,
-      mapsUrl: input.mapsUrl ?? existing?.mapsUrl ?? null,
-      addressText: input.addressText ?? existing?.addressText ?? null,
-      facadeMediaUrl: input.facadeMediaUrl ?? existing?.facadeMediaUrl ?? null,
-      facadeMessageId: input.facadeMessageId ?? existing?.facadeMessageId ?? null,
-      title: existing?.title || input.cause || "Ticket Wispro",
-      description: existing?.description || input.orderDescription || "Ticket Wispro",
-      priority: existing?.priority || "medium",
-      kind: input.kind ?? existing?.kind ?? "technical",
-      wisproPublicId: input.publicId ?? existing?.wisproPublicId,
-      wisproOrderId: result.orden.ok === true ? result.orden.id : existing?.wisproOrderId,
-      employeeDocument: existing?.employeeDocument,
-      gps: input.gps ?? (existing?.latitude != null && existing?.longitude != null
-        ? {
-            latitude: existing.latitude,
-            longitude: existing.longitude,
-          }
-        : null),
-    });
-
-    return NextResponse.json(withFicha);
+    return NextResponse.json(
+      {
+        error:
+          "Los tickets se gestionan en el CRM. Ya no se reintentan en Wispro.",
+      },
+      { status: 410 },
+    );
   } catch (error) {
     const message =
       error instanceof WisproHttpError

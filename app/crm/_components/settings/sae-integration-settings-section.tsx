@@ -322,7 +322,7 @@ export const SaeIntegrationSettingsSection = ({
           <p className={`text-sm ${CRM_SURFACES.textMuted}`}>No hay cuentas activas.</p>
         )}
         <p className={`text-xs ${CRM_SURFACES.textMuted}`}>
-          Estas cuentas se publican como métodos de solo lectura. No se editan aquí.
+          Solo se publican Bancamiga, Banplus, Binance, Tarjeta de Débito, Zelle y PayPal.
         </p>
       </div>
 

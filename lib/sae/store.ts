@@ -1,5 +1,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { normalizeReceptorBank } from "@/app/crm/_lib/payments";
+import {
+  isAllowedCollectionAccount,
+  officialReceptorBank,
+} from "@/app/crm/_lib/payments";
 import {
   decryptIntegrationSecret,
   encryptIntegrationSecret,
@@ -220,16 +223,18 @@ export const syncSaeAccounts = async (
   }
 
   const now = new Date().toISOString();
-  const rows = accounts.map((account, index) => ({
-    organization_id: organizationId,
-    id_cuba: account.id_cuba,
-    banco: account.banco || null,
-    numero_cuenta: account.numero_cuenta || null,
-    receptor_bank: normalizeReceptorBank(account.banco) || account.banco || null,
-    is_active: true,
-    sort_order: index,
-    synced_at: now,
-  }));
+  const rows = accounts
+    .filter((account) => isAllowedCollectionAccount(account))
+    .map((account, index) => ({
+      organization_id: organizationId,
+      id_cuba: account.id_cuba,
+      banco: account.banco || null,
+      numero_cuenta: account.numero_cuenta || null,
+      receptor_bank: officialReceptorBank(account.banco),
+      is_active: true,
+      sort_order: index,
+      synced_at: now,
+    }));
 
   for (let index = 0; index < rows.length; index += 200) {
     const slice = rows.slice(index, index + 200);
@@ -275,7 +280,9 @@ export const listActiveSaeAccounts = async (
     .order("sort_order", { ascending: true });
 
   if (error) throw new Error(error.message);
-  return (data || []) as SaeAccountRow[];
+  return ((data || []) as SaeAccountRow[]).filter((account) =>
+    isAllowedCollectionAccount(account),
+  );
 };
 
 export const toPaymentInstruction = (account: SaeAccountRow) => {

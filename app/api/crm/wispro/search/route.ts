@@ -1,21 +1,28 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import {
-  normalizeDocumentDigits,
-  searchWisproByCedula,
-  fetchInvoicingForWisproClientId,
-  WisproApiError,
-} from "@/app/api/crm/_lib/wispro-api";
-import { searchWisproClients } from "@/lib/wispro";
-import { looksLikeDocumentQuery } from "@/lib/wispro-client-search";
+import { getSupabaseAdmin } from "@/app/api/crm/_lib/supabase-admin";
 import type { WisproSearchResult } from "@/app/crm/_lib/types";
-
-const LOG_PREFIX = "[WISPRO_SEARCH]";
 
 const searchSchema = z.object({
   query: z.string().trim().optional(),
   cedula: z.string().trim().optional(),
 });
+
+const digitsOnly = (value: string) => value.replace(/\D/g, "");
+
+const accountStatus = (
+  value: string | null,
+): WisproSearchResult["invoicing"]["accountStatus"] => {
+  if (
+    value === "Al día" ||
+    value === "Con deuda" ||
+    value === "Suspendido" ||
+    value === "Prospecto"
+  ) {
+    return value;
+  }
+  return "Al día";
+};
 
 export async function POST(req: NextRequest) {
   try {
@@ -30,82 +37,65 @@ export async function POST(req: NextRequest) {
     }
 
     const raw = (parsed.data.query || parsed.data.cedula || "").trim();
-    if (!raw || raw.length < 2) {
+    if (raw.length < 2) {
       return NextResponse.json(
         { error: "Ingresa al menos 2 caracteres para buscar" },
         { status: 400 },
       );
     }
 
-    const isDocument = looksLikeDocumentQuery(raw) || /^\d{5,12}$/.test(normalizeDocumentDigits(raw));
+    const supabase = getSupabaseAdmin();
+    const digits = digitsOnly(raw);
+    const pattern = `%${raw.replace(/[%_]/g, "")}%`;
+    let query = supabase
+      .from("clients")
+      .select("id, name, phone, zone, account, cedula, wispro_id")
+      .limit(20);
 
-    let results: WisproSearchResult[] = [];
+    query =
+      digits.length >= 5
+        ? query.ilike("cedula", `%${digits}%`)
+        : query.ilike("name", pattern);
 
-    if (isDocument) {
-      const digits = normalizeDocumentDigits(raw);
-      if (digits.length >= 5) {
-        results = await searchWisproByCedula(digits);
-      }
-    } else {
-      // Name search in Wispro
-      const hits = await searchWisproClients(raw);
-
-      // Fetch live invoicing for each hit up to 10
-      const settled = await Promise.allSettled(
-        hits.slice(0, 10).map(async (hit) => {
-          try {
-            const { invoicing } = await fetchInvoicingForWisproClientId(hit.id);
-            return {
-              customer: {
-                id: hit.id,
-                name: hit.name,
-                national_identification_number: hit.national_identification_number || "",
-                phone_mobile: hit.phone_mobile || null,
-              },
-              invoicing,
-            } satisfies WisproSearchResult;
-          } catch {
-            return {
-              customer: {
-                id: hit.id,
-                name: hit.name,
-                national_identification_number: hit.national_identification_number || "",
-                phone_mobile: hit.phone_mobile || null,
-              },
-              invoicing: {
-                debt: 0,
-                hasDebt: false,
-                accountStatus: "Al día",
-                serviceSuspended: false,
-                contractState: null,
-                snapshot: null,
-              },
-            } satisfies WisproSearchResult;
-          }
-        }),
+    const { data, error } = await query;
+    if (error) {
+      console.error("[CRM_CLIENT_SEARCH] failed", error);
+      return NextResponse.json(
+        { error: "No se pudo buscar el cliente en el CRM" },
+        { status: 500 },
       );
-
-      results = settled
-        .filter((item): item is PromiseFulfilledResult<WisproSearchResult> => item.status === "fulfilled")
-        .map((item) => item.value);
     }
+
+    const results: WisproSearchResult[] = (data || []).map((row) => {
+      const status = accountStatus(
+        typeof row.account === "string" ? row.account : null,
+      );
+      const cedula =
+        digitsOnly(typeof row.cedula === "string" ? row.cedula : "") || "";
+      return {
+        customer: {
+          id: String(row.wispro_id || row.id),
+          name: String(row.name || "Cliente"),
+          national_identification_number: cedula,
+          phone_mobile: typeof row.phone === "string" ? row.phone : null,
+          zone_name: typeof row.zone === "string" ? row.zone : null,
+        },
+        invoicing: {
+          debt: 0,
+          hasDebt: status === "Con deuda" || status === "Suspendido",
+          accountStatus: status,
+          serviceSuspended: status === "Suspendido",
+          contractState: null,
+          snapshot: null,
+        },
+      };
+    });
 
     return NextResponse.json({ data: results });
   } catch (error) {
-    if (error instanceof WisproApiError) {
-      console.error(`${LOG_PREFIX} wispro_error`, {
-        code: error.code,
-        message: error.message,
-      });
-      return NextResponse.json(
-        { error: error.message },
-        { status: error.status },
-      );
-    }
-
-    console.error(`${LOG_PREFIX} unexpected_error`, error);
+    console.error("[CRM_CLIENT_SEARCH] unexpected_error", error);
     return NextResponse.json(
-      { error: "Error interno al consultar Wispro" },
+      { error: "Error interno al buscar el cliente" },
       { status: 500 },
     );
   }

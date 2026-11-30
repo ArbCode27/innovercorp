@@ -1,4 +1,3 @@
-import tecnicosConfig from "../config/tecnicos.json";
 import {
   filterClientsByQuery,
   looksLikeDocumentQuery,
@@ -8,10 +7,6 @@ import {
   wisproNameSearchQuery,
 } from "./wispro-client-search";
 import { readWisproPagination } from "./wispro-pagination";
-import {
-  isEmployeeActive,
-  selectFieldTechnicians,
-} from "./wispro-technician-filter";
 import type {
   CreateIssueInput,
   CreateOrderInput,
@@ -160,77 +155,8 @@ type WisproRequestInput = {
   json?: unknown;
 };
 
-const wisproRequest = async (input: WisproRequestInput): Promise<unknown> => {
-  const { token, baseUrl } = getConfig();
-  const url = new URL(
-    `${baseUrl}${input.path.startsWith("/") ? input.path : `/${input.path}`}`,
-  );
-  for (const [key, value] of Object.entries(input.query || {})) {
-    if (value == null || value === "") continue;
-    url.searchParams.set(key, String(value));
-  }
-
-  const logPath = `${url.pathname}${url.search}`;
-  let lastError: unknown;
-
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt += 1) {
-    try {
-      const response = await fetch(url, {
-        method: input.method,
-        headers: {
-          Accept: "application/json",
-          Authorization: token,
-          ...(input.json !== undefined
-            ? { "Content-Type": "application/json" }
-            : {}),
-        },
-        body: input.json !== undefined ? JSON.stringify(input.json) : undefined,
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-        cache: "no-store",
-      });
-
-      const rawBody = await response.text();
-      console.log(`${LOG_PREFIX} ${input.method} ${logPath} ${response.status}`);
-
-      if (!response.ok) {
-        const error = new WisproHttpError(
-          formatErrorMessage(response.status, rawBody),
-          response.status,
-          rawBody,
-        );
-        if (attempt < MAX_RETRIES && shouldRetry(input.method, response.status)) {
-          lastError = error;
-          await sleep(300 * 2 ** attempt);
-          continue;
-        }
-        throw error;
-      }
-
-      if (!rawBody.trim()) return { data: [] };
-      return JSON.parse(rawBody) as unknown;
-    } catch (error) {
-      if (error instanceof WisproHttpError) throw error;
-      lastError = error;
-      console.error(`${LOG_PREFIX} ${input.method} ${logPath} network_error`, {
-        attempt,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      if (attempt >= MAX_RETRIES) {
-        throw new WisproHttpError(
-          error instanceof Error
-            ? error.message
-            : "No se pudo conectar con Wispro",
-          502,
-          "",
-        );
-      }
-      await sleep(300 * 2 ** attempt);
-    }
-  }
-
-  throw lastError instanceof WisproHttpError
-    ? lastError
-    : new WisproHttpError("No se pudo conectar con Wispro", 502, "");
+const wisproRequest = async (_input: WisproRequestInput): Promise<unknown> => {
+  throw new WisproHttpError("Wispro ya no está conectado a este CRM", 410, "");
 };
 
 const getCached = async <T>(
@@ -339,21 +265,6 @@ const normalizeContractHit = (record: unknown): WisproContractHit | null => {
   };
 };
 
-type TecnicosConfig = {
-  employeeIds?: readonly string[];
-  excludeIds?: readonly string[];
-};
-
-const technicianFilterConfig = () => {
-  const config = tecnicosConfig as TecnicosConfig;
-  const ids = (values?: readonly string[]) =>
-    (values || []).map((id) => String(id).trim()).filter(Boolean);
-  return {
-    includeIds: ids(config.employeeIds),
-    excludeIds: ids(config.excludeIds),
-  };
-};
-
 const recordId = (record: unknown) => {
   if (!record || typeof record !== "object") return null;
   return readString((record as Record<string, unknown>).id);
@@ -420,20 +331,10 @@ export const listEmployees = async (forceRefresh = false) =>
     forceRefresh,
   );
 
-export const listTechnicians = async (input?: {
+export const listTechnicians = async (_input?: {
   includeAll?: boolean;
   forceRefresh?: boolean;
-}) => {
-  const employees = await listEmployees(Boolean(input?.forceRefresh));
-  const config = technicianFilterConfig();
-  if (input?.includeAll) {
-    const excluded = new Set(config.excludeIds);
-    return employees.filter(
-      (employee) => isEmployeeActive(employee) && !excluded.has(employee.id),
-    );
-  }
-  return selectFieldTechnicians(employees, config);
-};
+}) => [] as WisproEmployee[];
 
 const mapClientHits = (payload: unknown): WisproClientHit[] =>
   unwrapDataArray(payload)

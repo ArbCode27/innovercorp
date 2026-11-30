@@ -1,12 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { associateWisproClient } from "@/app/crm/_lib/wispro-associate";
 import type { WisproSearchResult } from "@/app/crm/_lib/types";
-import {
-  createPaymentPromiseForClient,
-  DEFAULT_PAYMENT_PROMISE_HOURS,
-  searchWisproByCedula,
-  WisproApiError,
-} from "@/app/api/crm/_lib/wispro-api";
+import { WisproApiError } from "@/app/api/crm/_lib/wispro-api";
 import {
   InnoverPaymentsError,
   submitInnoverPayment,
@@ -618,82 +613,19 @@ const handleLookup = async (
       };
     }
 
-    const results = await searchWisproByCedula(parsed.data.cedula);
-    ctx.lastLookupByWisproId.clear();
-    ctx.lastLookupCedula = parsed.data.cedula;
-    for (const result of results) {
-      ctx.lastLookupByWisproId.set(result.customer.id, result);
-    }
-
-    const matches = await Promise.all(
-      results.map((result) => summarizeMatch(result)),
-    );
-
-    let linked = false;
-    let linkError: string | null = null;
-    let linkSkippedReason: string | null = null;
-    let linkedClientId: number | null = null;
-    let linkedWisproId: string | null = null;
-    let linkedName: string | null = null;
-    let linkedZone: string | null = null;
-    let linkedAccount: string | null = null;
-
-    // Auto-link only on a unique match (deterministic; do not rely on a 2nd tool call).
-    if (results.length === 1 && results[0]) {
-      let linkResult = await tryAssociateLookupMatch(ctx, results[0]);
-      if (
-        !linkResult.linked &&
-        linkResult.skippedReason === "associate_failed"
-      ) {
-        console.warn("[AI_TOOL] wispro_auto_link_retry", {
-          conversationId: ctx.conversationId,
-          runId: ctx.runId,
-          wisproId: results[0].customer.id,
-          firstError: linkResult.error,
-        });
-        linkResult = await tryAssociateLookupMatch(ctx, results[0]);
-      }
-      linked = linkResult.linked;
-      linkError = linkResult.error;
-      linkSkippedReason = linkResult.skippedReason;
-      linkedClientId = linkResult.clientId;
-      linkedWisproId = linkResult.wisproId;
-      linkedName = linkResult.name;
-      linkedZone = linkResult.zone;
-      linkedAccount = linkResult.account;
-    } else if (results.length > 1) {
-      linkSkippedReason = "multiple_matches";
-    } else {
-      linkSkippedReason = "no_matches";
-    }
-
-    const singleSuspended =
-      results.length === 1 && Boolean(results[0]?.invoicing.serviceSuspended);
-
     return {
       name: LOOKUP_WISPRO_TOOL,
       ok: true,
       response: {
         ok: true,
         cedula: parsed.data.cedula,
-        count: results.length,
-        linked,
-        link_skipped_reason: linkSkippedReason,
-        link_error: linkError,
-        client_id: linkedClientId,
-        wispro_id: linkedWisproId,
-        linked_name: linkedName,
-        linked_zone: linkedZone,
-        linked_account: linkedAccount,
-        matches,
-        hint: buildLookupHint({
-          count: results.length,
-          linked,
-          serviceSuspended: singleSuspended,
-          linkError,
-        }),
+        count: 0,
+        linked: false,
+        matches: [],
+        hint: "Wispro ya no está conectado. No busques ni vincules un abonado allí. Si el cliente envió cédula y comprobante, registra el pago con submit_payment_receipt.",
       },
     };
+
   } catch (error) {
     const message =
       error instanceof WisproApiError
@@ -730,67 +662,17 @@ const handleLink = async (
     };
   }
 
-  const match = ctx.lastLookupByWisproId.get(parsed.data.wispro_id);
-  if (!match) {
-    return {
-      name: LINK_WISPRO_TOOL,
-      ok: false,
-      response: {
-        ok: false,
-        error:
-          "No hay un lookup reciente con ese wispro_id. Llama primero lookup_wispro_by_cedula.",
-      },
-    };
-  }
-
-  let linkResult = await tryAssociateLookupMatch(ctx, match);
-  if (!linkResult.linked && linkResult.skippedReason === "associate_failed") {
-    console.warn("[AI_TOOL] wispro_link_retry", {
-      conversationId: ctx.conversationId,
-      runId: ctx.runId,
-      wisproId: match.customer.id,
-      firstError: linkResult.error,
-    });
-    linkResult = await tryAssociateLookupMatch(ctx, match);
-  }
-
-  if (!linkResult.linked) {
-    return {
-      name: LINK_WISPRO_TOOL,
-      ok: false,
-      response: {
-        ok: false,
-        error:
-          linkResult.error ||
-          (linkResult.skippedReason === "conversation_resolved"
-            ? "La conversación ya está resuelta"
-            : "No se pudo vincular Wispro"),
-        link_skipped_reason: linkResult.skippedReason,
-      },
-      stopAgent: linkResult.skippedReason === "conversation_resolved",
-    };
-  }
-
   return {
     name: LINK_WISPRO_TOOL,
-    ok: true,
+    ok: false,
     response: {
-      ok: true,
-      linked: true,
-      client_id: linkResult.clientId,
-      wispro_id: linkResult.wisproId,
-      name: linkResult.name,
-      zone: linkResult.zone,
-      account: linkResult.account,
-      debt: match.invoicing.debt,
-      has_debt: match.invoicing.hasDebt,
-      account_status: match.invoicing.accountStatus,
-      service_suspended: Boolean(match.invoicing.serviceSuspended),
-      contract_state: match.invoicing.contractState ?? null,
-      hint: "Cliente vinculado. Puedes continuar con submit_payment_receipt si hay comprobante.",
+      ok: false,
+      error: "Wispro ya no está conectado. No vincules un abonado allí.",
     },
   };
+
 };
+
 
 const handleSubmitPaymentReceipt = async (
   ctx: AgentRunContext,
@@ -1122,61 +1004,12 @@ const handleSubmitPaymentReceipt = async (
   }
 
   // Silent Wispro payment promise. Never changes the client-facing message.
-  let promiseMetadata: Record<string, unknown> = {
+  const promiseMetadata: Record<string, unknown> = {
     payment_promise_created: false,
-    payment_promise_source: "auto_submit",
+    payment_promise_source: "disabled",
+    payment_promise_error: null,
   };
-  let promiseCreated = false;
-
-  try {
-    const debtUsd = Number(match.invoicing.debt) || 0;
-    const promiseResult = await createPaymentPromiseForClient({
-      wisproClientId: payload.client_id,
-      cedula: payload.cedula,
-      hours: DEFAULT_PAYMENT_PROMISE_HOURS,
-      amountUsd,
-      debtUsd,
-    });
-
-    promiseCreated = promiseResult.ok;
-    promiseMetadata = promiseResult.ok
-      ? {
-          payment_promise_created: true,
-          payment_promise_id: promiseResult.promise.id,
-          payment_promise_contract_id: promiseResult.contract.id,
-          payment_promise_valid_until: promiseResult.validUntil,
-          payment_promise_source: "auto_submit",
-          payment_promise_error: null,
-          payment_promise_amount_usd: amountUsd,
-          payment_promise_debt_usd: debtUsd,
-        }
-      : {
-          payment_promise_created: false,
-          payment_promise_id: null,
-          payment_promise_contract_id: null,
-          payment_promise_valid_until: null,
-          payment_promise_source: "auto_submit",
-          payment_promise_error: promiseResult.error,
-          payment_promise_skip_reason: promiseResult.reason,
-          payment_promise_amount_usd: amountUsd,
-          payment_promise_debt_usd: debtUsd,
-        };
-  } catch (promiseError) {
-    console.warn("[AI_PAYMENT] promise_unexpected_error", {
-      error:
-        promiseError instanceof Error
-          ? promiseError.message
-          : String(promiseError),
-    });
-    promiseMetadata = {
-      payment_promise_created: false,
-      payment_promise_source: "auto_submit",
-      payment_promise_error:
-        promiseError instanceof Error
-          ? promiseError.message
-          : "Error inesperado al crear promesa",
-    };
-  }
+  const promiseCreated = false;
 
   if (receiptMessage?.id) {
     const { error: updateError } = await ctx.supabase

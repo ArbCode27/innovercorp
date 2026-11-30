@@ -1,55 +1,62 @@
 import { NextRequest, NextResponse } from "next/server";
-import {
-  searchWisproByCedula,
-  WisproApiError,
-} from "@/app/api/crm/_lib/wispro-api";
-import { looksLikeDocumentQuery } from "@/lib/wispro-client-search";
-import {
-  getWisproClientById,
-  searchWisproClients,
-  WisproHttpError,
-} from "@/lib/wispro";
+import { getSupabaseAdmin } from "@/app/api/crm/_lib/supabase-admin";
 import type { WisproClientHit } from "@/lib/wispro-types";
 
 export const dynamic = "force-dynamic";
 
-const toSearchError = (error: unknown) => {
-  if (error instanceof WisproHttpError || error instanceof WisproApiError) {
-    return { message: error.message, status: error.status };
-  }
-  return {
-    message:
-      error instanceof Error ? error.message : "No se pudieron buscar clientes",
-    status: 502,
-  };
-};
+const digitsOnly = (value: string) => value.replace(/\D/g, "");
 
 export async function GET(request: NextRequest) {
   const id = request.nextUrl.searchParams.get("id")?.trim() || "";
   const query = request.nextUrl.searchParams.get("q")?.trim() || "";
 
+  if (!id && query.length < 2) {
+    return NextResponse.json({ clients: [] });
+  }
+
   try {
-    if (id) {
-      const client = await getWisproClientById(id);
-      return NextResponse.json({ clients: client ? [client] : [] });
+    const supabase = getSupabaseAdmin();
+    let requestQuery = supabase
+      .from("clients")
+      .select("id, name, phone, cedula, wispro_id")
+      .limit(20);
+
+    if (id && /^\d+$/.test(id)) {
+      requestQuery = requestQuery.eq("id", Number(id));
+    } else if (id) {
+      requestQuery = requestQuery.eq("wispro_id", id);
+    } else {
+      const digits = digitsOnly(query);
+      const pattern = `%${query.replace(/[%_]/g, "")}%`;
+      requestQuery =
+        digits.length >= 5
+          ? requestQuery.ilike("cedula", `%${digits}%`)
+          : requestQuery.ilike("name", pattern);
     }
 
-    if (looksLikeDocumentQuery(query)) {
-      const results = await searchWisproByCedula(query);
-      const clients: WisproClientHit[] = results.map((result) => ({
-        id: result.customer.id,
-        name: result.customer.name,
-        national_identification_number:
-          result.customer.national_identification_number || null,
-        phone_mobile: result.customer.phone_mobile || null,
-      }));
-      return NextResponse.json({ clients });
+    const { data, error } = await requestQuery;
+    if (error) {
+      console.error("[CRM_CLIENT_SEARCH] failed", error);
+      return NextResponse.json(
+        { error: "No se pudieron buscar clientes" },
+        { status: 500 },
+      );
     }
 
-    const clients = await searchWisproClients(query);
+    const clients: WisproClientHit[] = (data || []).map((row) => ({
+      id: String(row.wispro_id || row.id),
+      name: String(row.name || "Cliente"),
+      national_identification_number:
+        digitsOnly(typeof row.cedula === "string" ? row.cedula : "") || null,
+      phone_mobile: typeof row.phone === "string" ? row.phone : null,
+    }));
+
     return NextResponse.json({ clients });
   } catch (error) {
-    const { message, status } = toSearchError(error);
-    return NextResponse.json({ error: message }, { status });
+    console.error("[CRM_CLIENT_SEARCH] unexpected", error);
+    return NextResponse.json(
+      { error: "No se pudieron buscar clientes" },
+      { status: 500 },
+    );
   }
 }
