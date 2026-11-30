@@ -4,6 +4,7 @@ import {
   buildSaePlanLabel,
   directoryAccountStatus,
   extractSaeBankAccounts,
+  isSaeImportFranchise,
   keepAbonadoForFranchise,
   matchSaeCuentas,
   parseSaeMoney,
@@ -206,6 +207,13 @@ describe("padrón y perfil", () => {
     expect(directoryAccountStatus("Activo")).toBe("Al día");
     expect(directoryAccountStatus("Suspendido")).toBe("Suspendido");
     expect(directoryAccountStatus("Otro")).toBe("Prospecto");
+  });
+
+  it("en este CRM solo entra la franquicia CUA", () => {
+    expect(isSaeImportFranchise("CUA")).toBe(true);
+    expect(isSaeImportFranchise(" cua ")).toBe(true);
+    expect(isSaeImportFranchise("")).toBe(false);
+    expect(isSaeImportFranchise("Norte")).toBe(false);
   });
 
   it("conserva un contrato sin franquicia cuando se filtra", () => {

@@ -405,8 +405,16 @@ export const directoryAccountStatus = (estado: string | null | undefined) => {
   return "Prospecto";
 };
 
+export const SAE_IMPORT_FRANCHISE = "CUA";
+
 export const saeFranchiseNamesMatch = (left: string, right: string) =>
   left.trim().localeCompare(right.trim(), "es", { sensitivity: "base" }) === 0;
+
+export const isSaeImportFranchise = (franquiciaNombre: string | null | undefined) => {
+  const current = String(franquiciaNombre || "").trim();
+  if (!current) return false;
+  return saeFranchiseNamesMatch(current, SAE_IMPORT_FRANCHISE);
+};
 
 export const keepAbonadoForFranchise = (
   franquiciaNombre: string | null | undefined,

@@ -6,14 +6,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { SAE_DEFAULT_BASE_URL } from "@/lib/sae/contract";
+import { SAE_DEFAULT_BASE_URL, SAE_IMPORT_FRANCHISE } from "@/lib/sae/contract";
 import { CRM_SURFACES } from "../../_lib/crm-theme";
 import type { Agent } from "../../_lib/types";
 
@@ -32,19 +25,10 @@ type SaeIntegration = {
   last_error: string | null;
 };
 
-type FranchiseOption = {
-  id: string;
-  name: string | null;
-  sae_franchise_name: string | null;
-  connected: boolean;
-};
-
 interface SaeIntegrationSettingsSectionProps {
   currentAgent: Agent | null;
   isAdmin: boolean;
 }
-
-const ALL_FRANCHISES = "all";
 
 export const SaeIntegrationSettingsSection = ({
   currentAgent,
@@ -56,8 +40,6 @@ export const SaeIntegrationSettingsSection = ({
   const [testContractId, setTestContractId] = useState("");
   const [integration, setIntegration] = useState<SaeIntegration | null>(null);
   const [accounts, setAccounts] = useState<SaeAccount[]>([]);
-  const [franchises, setFranchises] = useState<FranchiseOption[]>([]);
-  const [franchiseId, setFranchiseId] = useState(ALL_FRANCHISES);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
@@ -73,13 +55,11 @@ export const SaeIntegrationSettingsSection = ({
       const payload = (await response.json()) as {
         integration?: SaeIntegration | null;
         sae_accounts?: SaeAccount[];
-        franchises?: FranchiseOption[];
         error?: string;
       };
       if (!response.ok) throw new Error(payload.error || "No se pudo cargar SAE");
       setIntegration(payload.integration || null);
       setAccounts(payload.sae_accounts || []);
-      setFranchises(payload.franchises || []);
       if (payload.integration?.config.base_url) {
         setBaseUrl(payload.integration.config.base_url);
       }
@@ -197,7 +177,7 @@ export const SaeIntegrationSettingsSection = ({
             provider: "sae",
             cursor,
             runId,
-            franchise: franchiseId === ALL_FRANCHISES ? null : franchiseId,
+            franchise: null,
           }),
         });
         const payload = (await response.json()) as {
@@ -347,25 +327,17 @@ export const SaeIntegrationSettingsSection = ({
       </div>
 
       {isAdmin ? (
-        <div className="mt-5 flex flex-col gap-2 sm:flex-row sm:items-end">
-          <div className="space-y-1.5">
-            <Label htmlFor="sae-franchise">Importar contratos</Label>
-            <Select value={franchiseId} onValueChange={setFranchiseId}>
-              <SelectTrigger id="sae-franchise" className="w-full sm:w-72" aria-label="Franquicia a importar">
-                <SelectValue placeholder="Todas las franquicias" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={ALL_FRANCHISES}>Todas las franquicias</SelectItem>
-                {franchises.map((franchise) => (
-                  <SelectItem key={franchise.id} value={franchise.id}>
-                    {franchise.name || franchise.sae_franchise_name || franchise.id}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <Button type="button" variant="secondary" disabled={isImporting} onClick={() => void handleImport()}>
-            {isImporting ? importLabel || "Importando…" : "Importar contratos"}
+        <div className="mt-5 space-y-2">
+          <p className={`text-sm ${CRM_SURFACES.textMuted}`}>
+            Solo se importan los contratos de la franquicia {SAE_IMPORT_FRANCHISE}.
+          </p>
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={isImporting}
+            onClick={() => void handleImport()}
+            aria-label={`Importar contratos de ${SAE_IMPORT_FRANCHISE}`}>
+            {isImporting ? importLabel || "Importando…" : `Importar contratos de ${SAE_IMPORT_FRANCHISE}`}
           </Button>
         </div>
       ) : null}

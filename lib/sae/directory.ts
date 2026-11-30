@@ -2,8 +2,9 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   directoryAccountStatus,
   digitsOnly,
-  keepAbonadoForFranchise,
+  isSaeImportFranchise,
   readAbonado,
+  SAE_IMPORT_FRANCHISE,
   saeFranchiseNamesMatch,
   type SaeAbonadoListItem,
 } from "./contract";
@@ -214,7 +215,7 @@ export const importSaeDirectoryPage = async (input: {
 }) => {
   const requestedFranchise = String(input.franchiseId || "").trim() || null;
   let credentialOrganizationId = input.organizationId;
-  let franchiseName: string | null = null;
+  const franchiseName = SAE_IMPORT_FRANCHISE;
   let destinationOverride: string | null = null;
 
   if (requestedFranchise) {
@@ -229,10 +230,10 @@ export const importSaeDirectoryPage = async (input: {
     ) {
       throw new Error("La franquicia no pertenece a esta organización");
     }
-    const name = String(franchise.name || "la franquicia").trim() || "la franquicia";
-    if (!String(franchise.sae_franchise_name || "").trim()) {
-      throw new Error("Esta franquicia no tiene el nombre SAE configurado");
+    if (!isSaeImportFranchise(franchise.sae_franchise_name)) {
+      throw new Error("En este CRM solo se importan los clientes de la franquicia CUA");
     }
+    const name = String(franchise.name || "la franquicia").trim() || "la franquicia";
     const connection = await loadSaeCredentials(input.supabase, String(franchise.id));
     if (!connection.credentials || connection.row?.status !== "connected") {
       throw new Error(
@@ -240,7 +241,6 @@ export const importSaeDirectoryPage = async (input: {
       );
     }
     credentialOrganizationId = String(franchise.id);
-    franchiseName = String(franchise.sae_franchise_name).trim();
     destinationOverride = String(franchise.id);
   }
 
@@ -300,7 +300,7 @@ export const importSaeDirectoryPage = async (input: {
         page: 0,
         counts: emptyCounts(),
         errors: [],
-        franchise: requestedFranchise,
+        franchise: SAE_IMPORT_FRANCHISE,
       })
       .select("id")
       .maybeSingle<{ id: string }>();
@@ -345,7 +345,7 @@ export const importSaeDirectoryPage = async (input: {
 
   for (const raw of fetched.data) {
     const item = readAbonado(raw);
-    if (!keepAbonadoForFranchise(item.franquiciaNombre, franchiseName)) continue;
+    if (!isSaeImportFranchise(item.franquiciaNombre)) continue;
 
     let destinationId = destinationOverride || input.organizationId;
     if (!destinationOverride && item.franquiciaNombre) {
