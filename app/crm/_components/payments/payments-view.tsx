@@ -106,6 +106,14 @@ export const PaymentsView = ({
     void loadPayments("refresh");
   };
 
+  const handleSaePaymentUpdated = (updatedPayment: CrmPayment) => {
+    setPayments((current) =>
+      current.map((payment) =>
+        payment.id === updatedPayment.id ? { ...payment, ...updatedPayment } : payment,
+      ),
+    );
+  };
+
   const handlePaymentUpdated = (updatedPayment: CrmPayment) => {
     const previous = payments.find((p) => p.id === updatedPayment.id);
     applyLocalPaymentUpdate(previous, updatedPayment);
@@ -573,6 +581,8 @@ export const PaymentsView = ({
               onReject={handleReject}
               onOpenChat={onOpenClientChat}
               onEdit={setEditingPayment}
+              agentId={currentAgent?.id ?? null}
+              onSaePaymentUpdated={handleSaePaymentUpdated}
             />
             <PaymentsPagination
               page={page}

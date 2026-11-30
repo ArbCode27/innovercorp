@@ -1,0 +1,351 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { normalizeReceptorBank } from "@/app/crm/_lib/payments";
+import {
+  decryptIntegrationSecret,
+  encryptIntegrationSecret,
+} from "@/lib/integration-secrets";
+import {
+  asRecord,
+  parseSaeSecret,
+  readSaePublicConfig,
+  SAE_DEFAULT_BASE_URL,
+  type SaeBankAccount,
+} from "./contract";
+import { fetchSaeBankAccounts, type SaeCredentials } from "./http";
+
+export type SaeIntegrationRow = {
+  id: string;
+  organization_id: string;
+  provider: string;
+  status: string;
+  config: unknown;
+  encrypted_secret: string | null;
+  last_verified_at: string | null;
+  last_error: string | null;
+  configured_by: number | null;
+};
+
+export type SaePublicIntegration = {
+  id: string;
+  organization_id: string;
+  provider: "sae";
+  status: string;
+  config: { base_url: string; test_contract_id: string | null };
+  has_credentials: boolean;
+  last_verified_at: string | null;
+  last_error: string | null;
+  configured_by: number | null;
+};
+
+export type SaeAccountRow = {
+  id_cuba: string;
+  banco: string | null;
+  numero_cuenta: string | null;
+  receptor_bank: string | null;
+  is_active: boolean;
+  sort_order: number;
+};
+
+const toPublicIntegration = (row: SaeIntegrationRow | null): SaePublicIntegration | null => {
+  if (!row) return null;
+  return {
+    id: String(row.id),
+    organization_id: String(row.organization_id),
+    provider: "sae",
+    status: String(row.status || ""),
+    config: readSaePublicConfig(row.config),
+    has_credentials: Boolean(row.encrypted_secret),
+    last_verified_at: row.last_verified_at,
+    last_error: row.last_error,
+    configured_by: row.configured_by == null ? null : Number(row.configured_by),
+  };
+};
+
+export const loadSaeIntegrationRow = async (
+  supabase: SupabaseClient,
+  organizationId: string,
+) => {
+  const { data, error } = await supabase
+    .from("organization_integrations")
+    .select(
+      "id, organization_id, provider, status, config, encrypted_secret, last_verified_at, last_error, configured_by",
+    )
+    .eq("organization_id", organizationId)
+    .eq("provider", "sae")
+    .maybeSingle<SaeIntegrationRow>();
+
+  if (error) throw new Error(error.message);
+  return data;
+};
+
+export const loadSaeCredentials = async (
+  supabase: SupabaseClient,
+  organizationId: string,
+) => {
+  const row = await loadSaeIntegrationRow(supabase, organizationId);
+  if (!row?.encrypted_secret) {
+    return { row, credentials: null as SaeCredentials | null, secretError: null as string | null };
+  }
+
+  try {
+    const parsed = parseSaeSecret(decryptIntegrationSecret(row.encrypted_secret));
+    const config = readSaePublicConfig(row.config);
+    return {
+      row,
+      credentials: {
+        apiToken: parsed.apiToken,
+        apiConnect: parsed.apiConnect,
+        baseUrl: config.base_url || SAE_DEFAULT_BASE_URL,
+      } satisfies SaeCredentials,
+      secretError: null,
+    };
+  } catch (error) {
+    return {
+      row,
+      credentials: null,
+      secretError:
+        error instanceof Error
+          ? error.message
+          : "No se pudieron leer las credenciales",
+    };
+  }
+};
+
+export const saveSaeIntegration = async (
+  supabase: SupabaseClient,
+  input: {
+    organizationId: string;
+    agentId: number;
+    apiToken: string;
+    apiConnect: string;
+    baseUrl: string;
+    testContractId: string | null;
+  },
+) => {
+  const now = new Date().toISOString();
+  const payload = {
+    organization_id: input.organizationId,
+    provider: "sae",
+    status: "connected",
+    config: {
+      base_url: input.baseUrl,
+      test_contract_id: input.testContractId,
+    },
+    encrypted_secret: encryptIntegrationSecret(
+      JSON.stringify({
+        apiToken: input.apiToken,
+        apiConnect: input.apiConnect,
+      }),
+    ),
+    last_verified_at: now,
+    last_error: null,
+    configured_by: input.agentId,
+    updated_at: now,
+  };
+
+  const { data, error } = await supabase
+    .from("organization_integrations")
+    .upsert(payload, { onConflict: "organization_id,provider" })
+    .select(
+      "id, organization_id, provider, status, config, encrypted_secret, last_verified_at, last_error, configured_by",
+    )
+    .maybeSingle<SaeIntegrationRow>();
+
+  if (error) throw new Error(error.message);
+  return toPublicIntegration(data);
+};
+
+export const markSaeIntegrationVerified = async (
+  supabase: SupabaseClient,
+  organizationId: string,
+  patch: { status: string; lastError: string | null },
+) => {
+  const now = new Date().toISOString();
+  const update: Record<string, unknown> = {
+    status: patch.status,
+    last_error: patch.lastError,
+    updated_at: now,
+  };
+  if (patch.status === "connected") {
+    update.last_verified_at = now;
+  }
+
+  const { data, error } = await supabase
+    .from("organization_integrations")
+    .update(update)
+    .eq("organization_id", organizationId)
+    .eq("provider", "sae")
+    .select(
+      "id, organization_id, provider, status, config, encrypted_secret, last_verified_at, last_error, configured_by",
+    )
+    .maybeSingle<SaeIntegrationRow>();
+
+  if (error) throw new Error(error.message);
+  return toPublicIntegration(data);
+};
+
+export const disconnectSaeIntegration = async (
+  supabase: SupabaseClient,
+  organizationId: string,
+) => {
+  const { error: accountsError } = await supabase
+    .from("organization_sae_accounts")
+    .update({ is_active: false })
+    .eq("organization_id", organizationId);
+
+  if (accountsError) throw new Error(accountsError.message);
+
+  const { error } = await supabase
+    .from("organization_integrations")
+    .delete()
+    .eq("organization_id", organizationId)
+    .eq("provider", "sae");
+
+  if (error) throw new Error(error.message);
+};
+
+export const syncSaeAccounts = async (
+  supabase: SupabaseClient,
+  organizationId: string,
+  credentials: SaeCredentials,
+) => {
+  let accounts: SaeBankAccount[];
+  try {
+    accounts = await fetchSaeBankAccounts(credentials);
+  } catch (error) {
+    return {
+      count: 0,
+      error: error instanceof Error ? error.message : "No se pudo sincronizar el catálogo",
+    };
+  }
+
+  const now = new Date().toISOString();
+  const rows = accounts.map((account, index) => ({
+    organization_id: organizationId,
+    id_cuba: account.id_cuba,
+    banco: account.banco || null,
+    numero_cuenta: account.numero_cuenta || null,
+    receptor_bank: normalizeReceptorBank(account.banco) || account.banco || null,
+    is_active: true,
+    sort_order: index,
+    synced_at: now,
+  }));
+
+  for (let index = 0; index < rows.length; index += 200) {
+    const slice = rows.slice(index, index + 200);
+    const { error } = await supabase
+      .from("organization_sae_accounts")
+      .upsert(slice, { onConflict: "organization_id,id_cuba" });
+    if (error) return { count: 0, error: error.message };
+  }
+
+  const { data: existing, error: listError } = await supabase
+    .from("organization_sae_accounts")
+    .select("id_cuba")
+    .eq("organization_id", organizationId);
+
+  if (listError) return { count: rows.length, error: listError.message };
+
+  const keep = new Set(rows.map((row) => row.id_cuba));
+  const stale = (existing || [])
+    .map((row) => String(row.id_cuba))
+    .filter((id) => !keep.has(id));
+
+  if (stale.length) {
+    const { error } = await supabase
+      .from("organization_sae_accounts")
+      .update({ is_active: false, synced_at: now })
+      .eq("organization_id", organizationId)
+      .in("id_cuba", stale);
+    if (error) return { count: rows.length, error: error.message };
+  }
+
+  return { count: rows.length, error: null as string | null };
+};
+
+export const listActiveSaeAccounts = async (
+  supabase: SupabaseClient,
+  organizationId: string,
+) => {
+  const { data, error } = await supabase
+    .from("organization_sae_accounts")
+    .select("id_cuba, banco, numero_cuenta, receptor_bank, is_active, sort_order")
+    .eq("organization_id", organizationId)
+    .eq("is_active", true)
+    .order("sort_order", { ascending: true });
+
+  if (error) throw new Error(error.message);
+  return (data || []) as SaeAccountRow[];
+};
+
+export const toPaymentInstruction = (account: SaeAccountRow) => {
+  const number = String(account.numero_cuenta || "").trim();
+  if (!number) return null;
+  const title = String(account.receptor_bank || account.banco || "").trim();
+  return {
+    id: `sae:${account.id_cuba}`,
+    title,
+    currency: "VES" as const,
+    read_only: true,
+    fields: [
+      { label: "Banco", value: title },
+      { label: "Número de cuenta", value: number },
+    ],
+  };
+};
+
+export const resolveRootOrganizationId = async (supabase: SupabaseClient) => {
+  const { data, error } = await supabase
+    .from("organizations")
+    .select("id, parent_organization_id")
+    .limit(50);
+
+  if (error) throw new Error(error.message);
+  const rows = data || [];
+  const root = rows.find((row) => !row.parent_organization_id) || rows[0];
+  return root?.id ? String(root.id) : null;
+};
+
+export const loadOrganization = async (
+  supabase: SupabaseClient,
+  organizationId: string,
+) => {
+  const { data, error } = await supabase
+    .from("organizations")
+    .select("id, name, parent_organization_id, sae_franchise_name")
+    .eq("id", organizationId)
+    .maybeSingle<{
+      id: string;
+      name: string | null;
+      parent_organization_id: string | null;
+      sae_franchise_name: string | null;
+    }>();
+
+  if (error) throw new Error(error.message);
+  return data;
+};
+
+export const listChildFranchises = async (
+  supabase: SupabaseClient,
+  organizationId: string,
+) => {
+  const { data, error } = await supabase
+    .from("organizations")
+    .select("id, name, parent_organization_id, sae_franchise_name")
+    .eq("parent_organization_id", organizationId);
+
+  if (error) throw new Error(error.message);
+  return data || [];
+};
+
+export const publicIntegrationFromRow = toPublicIntegration;
+
+export const readStoredResult = (payload: unknown) => {
+  const record = asRecord(payload);
+  const data = asRecord(record?.data);
+  if (!data) return payload ?? null;
+  return {
+    resultado: data.resultado ?? null,
+    info: data.info ?? null,
+  };
+};

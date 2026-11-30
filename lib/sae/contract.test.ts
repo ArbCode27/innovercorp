@@ -1,0 +1,249 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildSaePaymentBody,
+  buildSaePlanLabel,
+  directoryAccountStatus,
+  extractSaeBankAccounts,
+  keepAbonadoForFranchise,
+  matchSaeCuentas,
+  parseSaeMoney,
+  parseSaeSecret,
+  paymentAmountForSae,
+  pickSaeContract,
+  readAbonado,
+  readSaePaymentSnapshot,
+  saeContractStatus,
+  shouldSkipSaeRegister,
+  validateSaeSearchInput,
+  type SaeAbonadoListItem,
+} from "./contract";
+
+const abonado = (patch: Partial<SaeAbonadoListItem>): SaeAbonadoListItem => ({
+  abonadoId: "a-1",
+  nroContrato: "100",
+  cedula: "12345678",
+  estado: "Activo",
+  nombreAbonado: "Ana Pérez",
+  franquiciaNombre: null,
+  direccionServicio: null,
+  telefono: null,
+  telefonoMovil: null,
+  ...patch,
+});
+
+describe("pickSaeContract", () => {
+  it("prefiere el contrato activo y usa el número de contrato", () => {
+    const picked = pickSaeContract([
+      abonado({ abonadoId: "1", nroContrato: "10", estado: "Inactivo" }),
+      abonado({ abonadoId: "2", nroContrato: "20", estado: "Activo" }),
+    ]);
+
+    expect(picked.reason).toBe("ok");
+    expect(picked.contractId).toBe("20");
+  });
+
+  it("no elige cuando hay más de un contrato activo", () => {
+    const picked = pickSaeContract([
+      abonado({ nroContrato: "10", estado: "Activo" }),
+      abonado({ nroContrato: "11", estado: "Activado" }),
+    ]);
+
+    expect(picked).toMatchObject({ contract: null, reason: "multiple" });
+  });
+
+  it("usa el único contrato aunque no esté activo", () => {
+    const picked = pickSaeContract([
+      abonado({ nroContrato: null, abonadoId: "solo", estado: "Inactivo" }),
+    ]);
+
+    expect(picked.contractId).toBe("solo");
+  });
+
+  it("se queda con la cédula pedida", () => {
+    const picked = pickSaeContract(
+      [
+        abonado({ nroContrato: "1", cedula: "1111", estado: "Activo" }),
+        abonado({ nroContrato: "2", cedula: "2222", estado: "Activo" }),
+      ],
+      "V-22.22",
+    );
+
+    expect(picked.contractId).toBe("2");
+  });
+
+  it("devuelve none si la cédula no aparece", () => {
+    const picked = pickSaeContract([abonado({ cedula: "1111" })], "9999");
+    expect(picked.reason).toBe("none");
+  });
+});
+
+describe("matchSaeCuentas", () => {
+  const accounts = [
+    { id: "1", banco: "Banco de Venezuela" },
+    { id: "2", banco: "BDV" },
+    { id: "3", banco: "Banesco" },
+    { id: "4", banco: "Banco Nacional de Crédito" },
+    { id: "5", banco: "Mi Banco Local" },
+  ];
+
+  it("agrupa Venezuela y BDV", () => {
+    expect(matchSaeCuentas("BDV", accounts).map((row) => row.id)).toEqual(["1", "2"]);
+  });
+
+  it("reconoce BNC y no mezcla Banesco", () => {
+    expect(matchSaeCuentas("BNC", accounts).map((row) => row.id)).toEqual(["4"]);
+    expect(matchSaeCuentas("Bánesco", accounts).map((row) => row.id)).toEqual(["3"]);
+  });
+
+  it("solo iguala la clave completa cuando el banco no está en la lista", () => {
+    expect(matchSaeCuentas("Mi Banco Local", accounts).map((row) => row.id)).toEqual(["5"]);
+    expect(matchSaeCuentas("Mi Banco", accounts)).toEqual([]);
+  });
+});
+
+describe("extractSaeBankAccounts", () => {
+  it("lee data.info y descarta vacíos y duplicados", () => {
+    const accounts = extractSaeBankAccounts({
+      success: true,
+      data: {
+        info: [
+          { id_cuba: "1", numero_cuenta: "0102", banco: "Venezuela" },
+          { id_cuba: "1", numero_cuenta: "otro", banco: "Venezuela" },
+          { id_cuba: "", numero_cuenta: "000", banco: "X" },
+        ],
+        cuentas: [{ id_cuba: "9", numero_cuenta: "no", banco: "no" }],
+      },
+    });
+
+    expect(accounts).toEqual([
+      { id_cuba: "1", numero_cuenta: "0102", banco: "Venezuela" },
+    ]);
+  });
+
+  it("falla si success es false", () => {
+    expect(() => extractSaeBankAccounts({ success: false, data: [] })).toThrow(
+      "No se devolvieron las cuentas bancarias",
+    );
+  });
+});
+
+describe("pagos SAE", () => {
+  it("acepta coma decimal y prioriza amount_bs", () => {
+    expect(parseSaeMoney("1.234,50")).toBe(1234.5);
+    expect(
+      paymentAmountForSae({
+        amount: 3,
+        amount_raw: "4,00",
+        receipt_metadata: { amount_bs: "10,25" },
+      }),
+    ).toBe(10.25);
+  });
+
+  it("el conciliado no envía teléfono", () => {
+    const body = buildSaePaymentBody({
+      modo: "conciliados",
+      id_contrato: "1",
+      id_cuba: "2",
+      monto: 10,
+      referencia: "99",
+      fecha: "2026-11-30",
+      observacion: null,
+      cambio: "40",
+      telefono: "0414",
+    });
+
+    expect(body).not.toHaveProperty("telefono");
+    expect(buildSaePaymentBody({ ...{
+      modo: "reportes" as const,
+      id_contrato: "1",
+      id_cuba: "2",
+      monto: 10,
+      referencia: "99",
+      fecha: "2026-11-30",
+      observacion: null,
+      cambio: null,
+      telefono: "0414",
+    } }).telefono).toBe("0414");
+  });
+
+  it("la etapa conciliada gana y no muestra error", () => {
+    const snapshot = readSaePaymentSnapshot({
+      sae_stage: "error",
+      sae_registro_at: "2026-11-30T00:00:00Z",
+      sae_conciliado_at: "2026-11-30T01:00:00Z",
+      sae_registro_error: "falló",
+      sae_conciliado_error: "tampoco",
+    });
+
+    expect(snapshot.stage).toBe("conciliada");
+    expect(snapshot.label).toBe("Conciliado");
+    expect(snapshot.error).toBeNull();
+  });
+
+  it("un registrado sin conciliar muestra el error de conciliación si existe", () => {
+    const snapshot = readSaePaymentSnapshot({
+      sae_registro_at: "2026-11-30T00:00:00Z",
+      sae_conciliado_error: "rechazado",
+      sae_registro_error: "antes",
+    });
+
+    expect(snapshot.stage).toBe("registrada");
+    expect(snapshot.error).toBe("rechazado");
+  });
+
+  it("no reintenta pendiente ni un pago ya reportado", () => {
+    expect(shouldSkipSaeRegister({ sae_stage: "pendiente_contrato" }, false)).toBe(true);
+    expect(shouldSkipSaeRegister({ sae_stage: "error" }, true)).toBe(false);
+    expect(shouldSkipSaeRegister({ sae_registro_at: "2026-11-30T00:00:00Z" }, true)).toBe(true);
+  });
+});
+
+describe("padrón y perfil", () => {
+  it("clasifica el estado del contrato sin tratar inactivo como activo", () => {
+    expect(saeContractStatus("Inactivo")).toBe("Inactivo");
+    expect(saeContractStatus("Cortado")).toBe("Suspendido");
+    expect(saeContractStatus("Activo")).toBe("Activo");
+    expect(directoryAccountStatus("Activo")).toBe("Al día");
+    expect(directoryAccountStatus("Suspendido")).toBe("Suspendido");
+    expect(directoryAccountStatus("Otro")).toBe("Prospecto");
+  });
+
+  it("conserva un contrato sin franquicia cuando se filtra", () => {
+    expect(keepAbonadoForFranchise("", "Norte")).toBe(true);
+    expect(keepAbonadoForFranchise("Nórté", "Norte")).toBe(true);
+    expect(keepAbonadoForFranchise("Sur", "Norte")).toBe(false);
+  });
+
+  it("arma el plan con hasta dos servicios activos", () => {
+    expect(
+      buildSaePlanLabel([
+        { nombre: "Internet", estadoServicio: "Activo" },
+        { nombre: "TV", estadoServicio: "Activo" },
+        { nombre: "Extra", estadoServicio: "Activo" },
+        { nombre: "Viejo", estadoServicio: "Inactivo" },
+      ]),
+    ).toBe("Internet · TV");
+  });
+
+  it("exige un criterio mínimo de búsqueda", () => {
+    expect(validateSaeSearchInput({ cedula: "12" }).ok).toBe(false);
+    expect(validateSaeSearchInput({ nombre: "an" }).ok).toBe(false);
+    expect(validateSaeSearchInput({ nroContrato: "9" }).ok).toBe(true);
+    expect(validateSaeSearchInput({ cedula: "V-1234" }).cedula).toBe("1234");
+  });
+
+  it("trata un secreto legado como apiToken", () => {
+    expect(parseSaeSecret("token-suelto")).toEqual({
+      apiToken: "token-suelto",
+      apiConnect: "",
+    });
+    expect(parseSaeSecret('{"apiToken":"abc","apiConnect":"9"}')).toEqual({
+      apiToken: "abc",
+      apiConnect: "9",
+    });
+  });
+
+  it("lee el abonado con los nombres del contrato", () => {
+    expect(readAbonado({ nombreAbonado: "Ana", nroContrato: 15 }).nroContrato).toBe("15");
+  });
+});

@@ -503,7 +503,18 @@ const insertCrmPayment = async (
       status: data.status,
       conversationId: data.conversation_id,
     });
-    return { ok: true, payment: data, duplicate: false };
+    let saved = data;
+    try {
+      const { maybeAutoRegisterSaePayment } = await import("@/lib/sae/auto-register");
+      const next = await maybeAutoRegisterSaePayment(supabase, data);
+      if (next) saved = next;
+    } catch (saeError) {
+      console.error(
+        `${LOG_PREFIX} sae_auto_register_failed`,
+        saeError instanceof Error ? saeError.message : saeError,
+      );
+    }
+    return { ok: true, payment: saved, duplicate: false };
   }
 
   if (error?.code === "23505") {

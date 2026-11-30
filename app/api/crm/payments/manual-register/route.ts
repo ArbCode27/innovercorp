@@ -12,6 +12,8 @@ import { normalizeReceptorBank } from "@/app/crm/_lib/payments";
 import { getCrmSettings } from "@/app/api/crm/_lib/crm-settings";
 import { buildPaymentSuccessMessage } from "@/app/crm/_lib/payment-success-message";
 import { applyPaymentApprovedLabels } from "@/app/api/crm/_lib/conversation-labels";
+import type { CrmPayment } from "@/app/api/crm/_lib/crm-payments";
+import { maybeAutoRegisterSaePayment } from "@/lib/sae/auto-register";
 
 const GRAPH_API_VERSION = "v19.0";
 
@@ -450,6 +452,16 @@ export async function POST(req: NextRequest) {
       }
       paymentId = newPayment.id;
       savedPaymentRecord = newPayment;
+      if (paymentStatus !== "APROBADO") {
+        try {
+          await maybeAutoRegisterSaePayment(supabase, newPayment as CrmPayment);
+        } catch (saeError) {
+          console.error(
+            "[MANUAL_REGISTER] sae_auto_register_failed",
+            saeError instanceof Error ? saeError.message : saeError,
+          );
+        }
+      }
     }
 
     // 6. Update message metadata if message was associated

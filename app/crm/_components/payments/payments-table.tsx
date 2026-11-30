@@ -46,6 +46,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { SaePaymentActions } from "./sae-payment-actions";
 
 interface PaymentsTableProps {
   payments: CrmPayment[];
@@ -55,6 +56,8 @@ interface PaymentsTableProps {
   onReject: (paymentId: string) => void;
   onOpenChat?: (conversationId: number) => void;
   onEdit?: (payment: CrmPayment) => void;
+  agentId?: number | null;
+  onSaePaymentUpdated?: (payment: CrmPayment) => void;
 }
 
 const PaymentValue = ({
@@ -82,6 +85,8 @@ export const PaymentsTable = ({
   onReject,
   onOpenChat,
   onEdit,
+  agentId = null,
+  onSaePaymentUpdated,
 }: PaymentsTableProps) => {
   const [paymentForManualApproval, setPaymentForManualApproval] =
     useState<CrmPayment | null>(null);
@@ -112,7 +117,7 @@ export const PaymentsTable = ({
   return (
     <Card className="overflow-hidden py-0">
       <div className="overflow-x-auto">
-        <Table className="min-w-[1280px]">
+        <Table className="min-w-[1460px]">
           <TableHeader>
             <TableRow className={`${CRM_SURFACES.border} hover:bg-transparent`}>
               <TableHead className={CRM_SURFACES.textMuted}>Fecha</TableHead>
@@ -124,6 +129,7 @@ export const PaymentsTable = ({
               <TableHead className={CRM_SURFACES.textMuted}>Referencia</TableHead>
               <TableHead className={CRM_SURFACES.textMuted}>Factura</TableHead>
               <TableHead className={CRM_SURFACES.textMuted}>Estado</TableHead>
+              <TableHead className={CRM_SURFACES.textMuted}>SAE</TableHead>
               <TableHead className={CRM_SURFACES.textMuted}>F. Aprobación</TableHead>
               <TableHead className={CRM_SURFACES.textMuted}>Revisión</TableHead>
             </TableRow>
@@ -228,6 +234,13 @@ export const PaymentsTable = ({
                   </TableCell>
                   <TableCell>
                     <StatusBadge status={payment.status} />
+                  </TableCell>
+                  <TableCell>
+                    <SaePaymentActions
+                      payment={payment}
+                      agentId={agentId}
+                      onUpdated={(next) => onSaePaymentUpdated?.(next)}
+                    />
                   </TableCell>
                   <TableCell>
                     {approvedAt ? (

@@ -12,6 +12,8 @@ import {
 import type { Client, WisproCustomer } from "../../_lib/types";
 import { AvatarInitials } from "../shared/avatar-initials";
 import { Button } from "@/components/ui/button";
+import { digitsOnly } from "@/lib/sae/contract";
+import { SaeChatProfile } from "./sae-chat-profile";
 
 interface ClientProfileSectionProps {
   client: Client;
@@ -58,6 +60,12 @@ export const ClientProfileSection = ({
     planName: envoicingData?.planName,
     clientPlan: client.plan,
   });
+  const saeCedula = digitsOnly(
+    (client as Client & { cedula?: string | null }).cedula ||
+      wisproSnapshot?.national_identification_number ||
+      envoicingData?.cedula ||
+      "",
+  );
 
   return (
     <div className="space-y-4">
@@ -178,6 +186,8 @@ export const ClientProfileSection = ({
           {activePlan}
         </p>
       </ProfileField>
+
+      <SaeChatProfile cedula={saeCedula} />
 
       {client.wispro_id && onCreatePaymentPromise ? (
         <div className="space-y-1.5 pt-1">

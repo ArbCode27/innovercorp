@@ -21,6 +21,7 @@ import { OfficeHoursSettingsSection } from "./office-hours-settings-section";
 import { AiRecoverySettingsSection } from "./ai-recovery-settings-section";
 import { AppearanceSettingsSection } from "./appearance-settings-section";
 import { PaymentApprovalSettingsSection } from "./payment-approval-settings-section";
+import { SaeIntegrationSettingsSection } from "./sae-integration-settings-section";
 import { useCrmAppearance } from "../shell/crm-appearance-provider";
 import type { AiRecoveryMessages } from "../../_lib/ai-recovery-messages";
 import type { CrmAccentId, CrmColorMode } from "../../_lib/crm-accents";
@@ -167,12 +168,17 @@ export const SettingsView = ({
             Ajustes del CRM
           </h2>
           <p className={`mt-1 text-sm ${CRM_SURFACES.textMuted}`}>
-            IA, apariencia, horarios de oficina y pagos fuera de jornada
+            IA, apariencia, horarios de oficina, integraciones y pagos fuera de jornada
           </p>
         </div>
       </div>
 
       <div className="flex w-full flex-col gap-4">
+        <SaeIntegrationSettingsSection
+          currentAgent={currentAgent}
+          isAdmin={isAdmin}
+        />
+
         <AppearanceSettingsSection
           isAdmin={isAdmin}
           accent={accent}
