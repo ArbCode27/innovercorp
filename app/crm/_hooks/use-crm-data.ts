@@ -777,7 +777,7 @@ export const useCrmData = (agent: Agent | null) => {
     amountBs?: number;
     bank: string;
     transactionCode: string;
-    registeredInWispro: boolean;
+    approvedInCrm: boolean;
   }) => {
     setMessages((current) =>
       current.map((item) => {
@@ -794,7 +794,7 @@ export const useCrmData = (agent: Agent | null) => {
             payment_amount_bs: info.amountBs,
             payment_bank: info.bank,
             payment_transaction_code: info.transactionCode,
-            payment_in_wispro: info.registeredInWispro,
+            payment_approved: info.approvedInCrm,
           },
         };
       }),

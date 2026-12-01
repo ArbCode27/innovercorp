@@ -219,6 +219,76 @@ const readDebt = async (credentials: SaeCredentials, person: SaeAbonadoListItem)
   }
 };
 
+export const linkChosenSaeAbonado = async (input: {
+  supabase: SupabaseClient;
+  person: SaeAbonadoListItem;
+  clientId?: number | null;
+  conversationId?: number | null;
+  phone?: string | null;
+}) => {
+  const connection = await resolveConnectedSae(input.supabase);
+  if (!connection) throw new Error("SAE no está conectado");
+
+  const person = input.person;
+  const cedula = digitsOnly(person.cedula);
+  const saeId = String(person.abonadoId || "").trim();
+  const phone = phoneDigits(input.phone);
+  const select =
+    "id, name, phone, whatsapp_id, zone, plan, account, cedula, sae_abonado_id, franquicia, organization_id";
+
+  const applyLink = async (row: ClientRow) => {
+    const patch: Record<string, unknown> = {
+      ...fillExisting(row, person, connection.organizationId, phone),
+    };
+    if (saeId) patch.sae_abonado_id = saeId;
+    if (cedula) patch.cedula = cedula;
+    if (person.franquiciaNombre) patch.franquicia = person.franquiciaNombre;
+    if (!Object.keys(patch).length) return;
+    const { error } = await input.supabase.from("clients").update(patch).eq("id", row.id);
+    if (error && !String(error.message || "").toLowerCase().includes("whatsapp")) {
+      const { whatsapp_id: _whatsapp, phone: _phone, ...withoutIdentity } = patch;
+      void _whatsapp;
+      void _phone;
+      if (Object.keys(withoutIdentity).length) {
+        await input.supabase.from("clients").update(withoutIdentity).eq("id", row.id);
+      }
+    }
+  };
+
+  let clientId = input.clientId ?? null;
+  let created = false;
+
+  if (clientId) {
+    const { data, error } = await input.supabase
+      .from("clients")
+      .select(select)
+      .eq("id", clientId)
+      .maybeSingle<ClientRow>();
+    if (error || !data) throw new Error(error?.message || "Cliente no encontrado");
+    await applyLink(data);
+  } else {
+    const existing = await findClients(
+      input.supabase,
+      connection.organizationId,
+      cedula,
+      saeId ? [saeId] : [],
+    );
+    if (existing[0]) {
+      clientId = existing[0].id;
+      await applyLink(existing[0]);
+    } else {
+      clientId = await insertClient(input.supabase, person, connection.organizationId, phone);
+      created = true;
+    }
+  }
+
+  if (input.conversationId && clientId) {
+    await attachConversation(input.supabase, input.conversationId, clientId);
+  }
+
+  return { clientId, created, cedula: cedula || null, name: String(person.nombreAbonado || "").trim() || null };
+};
+
 export const identifySaeClientByCedula = async (input: {
   supabase: SupabaseClient;
   cedula: string;

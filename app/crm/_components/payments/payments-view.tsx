@@ -464,7 +464,7 @@ export const PaymentsView = ({
 
       if (action === "approve_manual") {
         toast.success(
-          `Pago de ${formatPaymentField(nextPayment.client_name)} aprobado manualmente (sin Wispro)`,
+          `Pago de ${formatPaymentField(nextPayment.client_name)} aprobado en el CRM`,
         );
       } else if (action === "approve") {
         toast.success(

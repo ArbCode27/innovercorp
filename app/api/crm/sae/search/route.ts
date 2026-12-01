@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { readAbonado, validateSaeSearchInput } from "@/lib/sae/contract";
+import {
+  keepAbonadoForFranchise,
+  readAbonado,
+  SAE_IMPORT_FRANCHISE,
+  validateSaeSearchInput,
+} from "@/lib/sae/contract";
 import { searchSaeAbonados } from "@/lib/sae/http";
 import { loadSaeCredentials } from "@/lib/sae/store";
 import { requireCrmSession } from "../../_lib/crm-session";
@@ -13,6 +18,7 @@ const searchSchema = z.object({
   nombre: z.string().trim().max(200).optional(),
   nroContrato: z.string().trim().max(80).optional(),
   nroCuentaPago: z.string().trim().max(80).optional(),
+  franquiciaNombre: z.string().trim().max(80).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
   cursor: z.string().trim().max(500).nullable().optional(),
 });
@@ -47,18 +53,22 @@ export const POST = async (request: NextRequest) => {
   }
 
   try {
+    const franchise = parsed.data.franquiciaNombre?.trim() || SAE_IMPORT_FRANCHISE;
     const result = await searchSaeAbonados(loaded.credentials, {
       cedula: criteria.cedula || null,
       nombre: criteria.nombre || null,
       nroContrato: criteria.nroContrato || null,
       nroCuentaPago: criteria.nroCuentaPago || null,
+      franquiciaNombre: franchise,
       limit: parsed.data.limit || 20,
       cursor: parsed.data.cursor,
     });
 
     return NextResponse.json({
       success: true,
-      data: result.data.map(readAbonado),
+      data: result.data
+        .map(readAbonado)
+        .filter((item) => keepAbonadoForFranchise(item.franquiciaNombre, franchise)),
       pagination: result.pagination,
     });
   } catch (error) {

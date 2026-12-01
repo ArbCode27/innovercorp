@@ -149,7 +149,7 @@ export const PaymentsTable = ({
                 ? `Aprobar pago de ${clientName}`
                 : "Faltan datos para aprobar este comprobante";
               const manualApproveHint = canApproveManual
-                ? `Aprobar pago de ${clientName} manualmente (sin registrar en Wispro)`
+                ? `Aprobar pago de ${clientName} en el CRM`
                 : "Se requiere un monto válido para aprobar";
               const latestInvoiceDate = payment.latest_invoice_date?.trim()
                 ? formatPaymentDate(payment.latest_invoice_date)
@@ -417,9 +417,8 @@ export const PaymentsTable = ({
                   </div>
                 </div>
                 <p className="text-xs text-amber-600 dark:text-amber-400">
-                  ⚠️ <strong>Importante:</strong> No se realizará el registro en
-                  Wispro a través de la API, ya que confirmas que dicho registro
-                  se realizó de forma manual en Wispro.
+                  El pago queda aprobado en el CRM. El reporte a SAE sigue su
+                  propio registro y la conciliación se hace desde la tabla.
                 </p>
               </div>
             </AlertDialogDescription>
@@ -432,7 +431,7 @@ export const PaymentsTable = ({
               disabled={updatingId !== null}
               className="bg-emerald-600 text-white hover:bg-emerald-700 dark:bg-emerald-600 dark:hover:bg-emerald-700"
               onClick={handleConfirmManualApproval}>
-              Aprobar sin Wispro
+              Aprobar en el CRM
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

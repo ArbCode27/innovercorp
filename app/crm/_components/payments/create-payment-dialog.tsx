@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from "react";
 import {
-  AlertCircle,
   Building2,
   Calendar,
   CheckCircle2,
@@ -10,8 +9,6 @@ import {
   Hash,
   Loader2,
   RefreshCw,
-  Search,
-  User,
   Wallet,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -26,14 +23,12 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { CRM_SURFACES } from "../../_lib/crm-theme";
-import type { Agent, WisproSearchResult } from "../../_lib/types";
-import { wisproService } from "../../_lib/wispro-service";
+import type { Agent } from "../../_lib/types";
 import { formatBcvRate, roundMoney } from "@/app/api/crm/_lib/dolarvzla-rate";
-import { formatClientDebt } from "../../_lib/client-profile-utils";
 import { normalizeReceptorBank, type CrmPayment } from "../../_lib/payments";
+import { SaeClientPicker, type SaeClientPick } from "./sae-client-picker";
 
 interface CreatePaymentDialogProps {
   open: boolean;
@@ -65,11 +60,7 @@ export const CreatePaymentDialog = ({
   currentAgent,
   onPaymentCreated,
 }: CreatePaymentDialogProps) => {
-  // Search states
-  const [searchQuery, setSearchQuery] = useState("");
-  const [isSearching, setIsSearching] = useState(false);
-  const [searchResults, setSearchResults] = useState<WisproSearchResult[]>([]);
-  const [selectedClient, setSelectedClient] = useState<WisproSearchResult | null>(null);
+  const [selectedClient, setSelectedClient] = useState<SaeClientPick | null>(null);
 
   // Form states
   const [amountBs, setAmountBs] = useState<string>("");
@@ -80,7 +71,7 @@ export const CreatePaymentDialog = ({
   const [transactionCode, setTransactionCode] = useState<string>("");
   const [paymentDate, setPaymentDate] = useState<string>(getTodayInCaracas());
   const [comment, setComment] = useState<string>("");
-  const [registerInWispro, setRegisterInWispro] = useState<boolean>(true);
+  const [approveInCrm, setApproveInCrm] = useState<boolean>(true);
   const [notifyClient, setNotifyClient] = useState<boolean>(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -88,8 +79,6 @@ export const CreatePaymentDialog = ({
   useEffect(() => {
     if (!open) {
       // Reset form on close
-      setSearchQuery("");
-      setSearchResults([]);
       setSelectedClient(null);
       setAmountBs("");
       setAmountUsd("");
@@ -97,7 +86,7 @@ export const CreatePaymentDialog = ({
       setTransactionCode("");
       setPaymentDate(getTodayInCaracas());
       setComment("");
-      setRegisterInWispro(true);
+      setApproveInCrm(true);
       setNotifyClient(true);
       return;
     }
@@ -122,50 +111,6 @@ export const CreatePaymentDialog = ({
       isMounted = false;
     };
   }, [open]);
-
-  // Client search by Name or Cédula/RIF
-  const handleSearchClient = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    const query = searchQuery.trim();
-    if (query.length < 2) {
-      toast.error("Ingresa al menos 2 caracteres para buscar por nombre o cédula");
-      return;
-    }
-
-    setIsSearching(true);
-    setSearchResults([]);
-
-    try {
-      const results = await wisproService.searchClients(query);
-      setSearchResults(results);
-
-      if (results.length === 1) {
-        handleSelectClient(results[0]);
-      } else if (!results.length) {
-        toast.info("No se encontró ningún cliente con ese nombre o documento");
-      }
-    } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : "Error al buscar el cliente",
-      );
-    } finally {
-      setIsSearching(false);
-    }
-  };
-
-  const handleSelectClient = (match: WisproSearchResult) => {
-    setSelectedClient(match);
-    setSearchResults([]);
-
-    // If client has pending debt, pre-fill amount
-    const debt = match.invoicing.debt;
-    if (debt > 0) {
-      setAmountUsd(String(roundMoney(debt, 2)));
-      if (bcvRate > 0) {
-        setAmountBs(String(roundMoney(debt * bcvRate, 2)));
-      }
-    }
-  };
 
   // Bidirectional conversion: Bolívares -> Dólares
   const handleAmountBsChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -237,14 +182,36 @@ export const CreatePaymentDialog = ({
         ? Number.parseFloat(amountBs.replace(",", "."))
         : null;
 
-      const customer = selectedClient.customer;
-      const cleanCedula = customer.national_identification_number.replace(/\D/g, "");
+      const linkResponse = await fetch("/api/crm/sae/link", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          agent_id: currentAgent.id,
+          abonadoId: selectedClient.abonadoId,
+          nroContrato: selectedClient.nroContrato,
+          cedula: selectedClient.cedula,
+          nombre: selectedClient.nombre,
+          estado: selectedClient.estado,
+          franquicia: selectedClient.franquicia,
+        }),
+      });
+      const linkPayload = (await linkResponse.json()) as {
+        error?: string;
+        clientId?: number;
+        cedula?: string | null;
+        name?: string | null;
+        nroContrato?: string | null;
+      };
+      if (!linkResponse.ok) {
+        throw new Error(linkPayload.error || "No se pudo vincular el abonado");
+      }
 
       const response = await fetch("/api/crm/payments/manual-register", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           agentId: currentAgent.id,
+          clientId: linkPayload.clientId || null,
           amountUsd: numericUsd,
           amountBs: numericBs && Number.isFinite(numericBs) ? numericBs : null,
           bcvRate: bcvRate > 0 ? bcvRate : null,
@@ -252,12 +219,12 @@ export const CreatePaymentDialog = ({
           transactionCode: cleanRef,
           paymentDate: paymentDate.trim(),
           comment: comment.trim() || null,
-          registerInWispro,
+          approveInCrm,
           notifyClient,
-          wisproClientId: customer.id,
-          clientName: customer.name,
-          cedula: cleanCedula,
-          phoneId: customer.phone_mobile || null,
+          clientName: linkPayload.name || selectedClient.nombre,
+          cedula: linkPayload.cedula || selectedClient.cedula,
+          saeAbonadoId: selectedClient.abonadoId,
+          saeContractId: linkPayload.nroContrato || selectedClient.nroContrato,
         }),
       });
 
@@ -267,7 +234,7 @@ export const CreatePaymentDialog = ({
       }
 
       toast.success(
-        registerInWispro
+        approveInCrm
           ? `Pago aprobado en el CRM (Ref: ${cleanRef})`
           : `Pago registrado en la bandeja del CRM (Ref: ${cleanRef})`,
       );
@@ -296,115 +263,18 @@ export const CreatePaymentDialog = ({
               Registrar Pago Manual
             </DialogTitle>
             <DialogDescription className="text-xs text-muted-foreground">
-              Busca el cliente por nombre o cédula, calcula la conversión de divisas y aplica el pago en Wispro.
+              Busca el abonado en SAE por nombre o cédula y registra el pago en el CRM.
             </DialogDescription>
           </DialogHeader>
 
           <div className="flex flex-col gap-5 p-5">
             {/* Step 1: Client Search & Selection */}
-            {!selectedClient ? (
-              <div className="flex flex-col gap-2.5 rounded-xl border border-border/60 bg-muted/20 p-4">
-                <Label htmlFor="searchClient" className="text-xs font-semibold flex items-center gap-1.5">
-                  <User className="size-3.5 text-primary" aria-hidden="true" />
-                  Buscar Cliente por Nombre o Cédula / RIF
-                </Label>
-                <div className="flex gap-2">
-                  <Input
-                    id="searchClient"
-                    placeholder="ej. Carlos Sanchez o 12345678"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        handleSearchClient();
-                      }
-                    }}
-                    className="text-sm"
-                    autoFocus
-                  />
-                  <Button
-                    type="button"
-                    onClick={() => handleSearchClient()}
-                    disabled={isSearching}
-                    className="gap-1.5 shrink-0 bg-primary text-primary-foreground">
-                    {isSearching ? (
-                      <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-                    ) : (
-                      <Search className="size-4" aria-hidden="true" />
-                    )}
-                    Buscar
-                  </Button>
-                </div>
-
-                {/* Multiple search results candidate list */}
-                {searchResults.length > 1 ? (
-                  <div className="mt-2 flex flex-col gap-1.5 max-h-48 overflow-y-auto">
-                    <span className="text-[11px] font-medium text-muted-foreground">
-                      Selecciona un cliente:
-                    </span>
-                    {searchResults.map((result) => (
-                      <button
-                        key={result.customer.id}
-                        type="button"
-                        onClick={() => handleSelectClient(result)}
-                        className="flex items-center justify-between rounded-lg border border-border/60 bg-background/50 p-2.5 text-left text-xs transition-colors hover:bg-muted">
-                        <div>
-                          <div className="font-medium text-foreground">{result.customer.name}</div>
-                          <div className="font-mono text-[11px] text-muted-foreground">
-                            C.I: {result.customer.national_identification_number}
-                            {result.customer.phone_mobile ? ` • Telf: ${result.customer.phone_mobile}` : ""}
-                          </div>
-                        </div>
-                        <Badge
-                          variant={result.invoicing.hasDebt ? "destructive" : "success"}
-                          className="text-[10px]">
-                          {result.invoicing.hasDebt
-                            ? `Deuda: ${formatClientDebt(result.invoicing.debt)}`
-                            : "Al día"}
-                        </Badge>
-                      </button>
-                    ))}
-                  </div>
-                ) : null}
-              </div>
-            ) : (
-              /* Selected Client Banner */
-              <div className="flex items-center justify-between rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5 text-xs">
-                <div className="flex flex-col gap-0.5">
-                  <span className="text-[10px] font-medium text-emerald-800 dark:text-emerald-300">
-                    CLIENTE SELECCIONADO
-                  </span>
-                  <div className="font-bold text-sm text-foreground">
-                    {selectedClient.customer.name}
-                  </div>
-                  <div className="flex items-center gap-3 font-mono text-[11px] text-muted-foreground">
-                    <span>C.I: {selectedClient.customer.national_identification_number}</span>
-                    {selectedClient.customer.phone_mobile ? (
-                      <span>• Telf: {selectedClient.customer.phone_mobile}</span>
-                    ) : null}
-                  </div>
-                </div>
-                <div className="flex flex-col items-end gap-1.5">
-                  <Badge
-                    variant={selectedClient.invoicing.hasDebt ? "destructive" : "success"}
-                    className="text-[11px]">
-                    {selectedClient.invoicing.hasDebt
-                      ? `Deuda: ${formatClientDebt(selectedClient.invoicing.debt)}`
-                      : "Al día"}
-                  </Badge>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedClient(null);
-                      setSearchResults([]);
-                    }}
-                    className="text-[11px] text-primary underline hover:text-primary/80">
-                    Cambiar cliente
-                  </button>
-                </div>
-              </div>
-            )}
+            <SaeClientPicker
+              key={open ? "abierto" : "cerrado"}
+              agentId={currentAgent.id}
+              value={selectedClient}
+              onChange={setSelectedClient}
+            />
 
             {/* Step 2: Amounts with live bidirectional conversion */}
             <div className="grid grid-cols-2 gap-3">
@@ -555,13 +425,13 @@ export const CreatePaymentDialog = ({
                   </span>
                 </div>
                 <Switch
-                  checked={registerInWispro}
-                  onCheckedChange={setRegisterInWispro}
+                  checked={approveInCrm}
+                  onCheckedChange={setApproveInCrm}
                   aria-label="Aprobar en el CRM"
                 />
               </div>
 
-              {registerInWispro ? (
+              {approveInCrm ? (
                 <div className="mt-1 flex items-center justify-between border-t border-border/40 pt-2.5">
                   <div className="flex flex-col">
                     <span className="text-xs font-medium text-foreground">
@@ -601,7 +471,7 @@ export const CreatePaymentDialog = ({
               ) : (
                 <>
                   <CheckCircle2 className="size-4" aria-hidden="true" />
-                  {registerInWispro ? "Confirmar y aprobar" : "Guardar en bandeja"}
+                  {approveInCrm ? "Confirmar y aprobar" : "Guardar en bandeja"}
                 </>
               )}
             </Button>

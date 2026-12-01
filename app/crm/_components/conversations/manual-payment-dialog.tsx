@@ -3,7 +3,6 @@
 import { useEffect, useState } from "react";
 import Image from "next/image";
 import {
-  AlertCircle,
   Building2,
   Calendar,
   CheckCircle2,
@@ -32,6 +31,7 @@ import { CRM_SURFACES } from "../../_lib/crm-theme";
 import type { Agent, Client, Message } from "../../_lib/types";
 import { formatBcvRate, roundMoney } from "@/app/api/crm/_lib/dolarvzla-rate";
 import { normalizeReceptorBank } from "../../_lib/payments";
+import { SaeClientPicker, type SaeClientPick } from "../payments/sae-client-picker";
 
 interface ManualPaymentDialogProps {
   open: boolean;
@@ -47,7 +47,7 @@ interface ManualPaymentDialogProps {
     amountBs?: number;
     bank: string;
     transactionCode: string;
-    registeredInWispro: boolean;
+    approvedInCrm: boolean;
   }) => void;
 }
 
@@ -83,10 +83,36 @@ export const ManualPaymentDialog = ({
   const [transactionCode, setTransactionCode] = useState<string>("");
   const [paymentDate, setPaymentDate] = useState<string>("");
   const [comment, setComment] = useState<string>("");
-  const [registerInWispro, setRegisterInWispro] = useState<boolean>(true);
+  const [approveInCrm, setApproveInCrm] = useState<boolean>(true);
   const [notifyClient, setNotifyClient] = useState<boolean>(true);
+  const [saeClient, setSaeClient] = useState<SaeClientPick | null>(() =>
+    client?.sae_abonado_id
+      ? {
+          abonadoId: client.sae_abonado_id,
+          nroContrato: null,
+          cedula: client.cedula || null,
+          nombre: client.name || null,
+          estado: null,
+          franquicia: client.franquicia || null,
+        }
+      : null,
+  );
 
-  const isClientLinked = Boolean(client?.wispro_id);
+  useEffect(() => {
+    if (!open) return;
+    if (client?.sae_abonado_id) {
+      setSaeClient({
+        abonadoId: client.sae_abonado_id,
+        nroContrato: null,
+        cedula: client.cedula || null,
+        nombre: client.name || null,
+        estado: null,
+        franquicia: client.franquicia || null,
+      });
+      return;
+    }
+    setSaeClient(null);
+  }, [open, client?.id, client?.sae_abonado_id, client?.cedula, client?.name, client?.franquicia]);
 
   // Trigger AI extraction when dialog opens with a new message
   useEffect(() => {
@@ -205,6 +231,11 @@ export const ManualPaymentDialog = ({
       return;
     }
 
+    if (!saeClient || !saeClient.abonadoId) {
+      toast.error("Busca y elige el abonado de SAE");
+      return;
+    }
+
     setIsSubmitting(true);
 
     try {
@@ -212,12 +243,40 @@ export const ManualPaymentDialog = ({
         ? Number.parseFloat(amountBs.replace(",", "."))
         : null;
 
+      const linkResponse = await fetch("/api/crm/sae/link", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          agent_id: currentAgent.id,
+          clientId: client?.id ?? null,
+          conversationId,
+          abonadoId: saeClient.abonadoId,
+          nroContrato: saeClient.nroContrato,
+          cedula: saeClient.cedula,
+          nombre: saeClient.nombre,
+          estado: saeClient.estado,
+          franquicia: saeClient.franquicia,
+          phone: client?.whatsapp_id || client?.phone || null,
+        }),
+      });
+      const linkPayload = (await linkResponse.json()) as {
+        error?: string;
+        clientId?: number;
+        cedula?: string | null;
+        name?: string | null;
+        nroContrato?: string | null;
+      };
+      if (!linkResponse.ok) {
+        throw new Error(linkPayload.error || "No se pudo vincular el abonado");
+      }
+
       const response = await fetch("/api/crm/payments/manual-register", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           messageId: message.id,
           conversationId,
+          clientId: linkPayload.clientId || client?.id || null,
           agentId: currentAgent.id,
           amountUsd: numericUsd,
           amountBs: numericBs && Number.isFinite(numericBs) ? numericBs : null,
@@ -226,8 +285,13 @@ export const ManualPaymentDialog = ({
           transactionCode: cleanRef,
           paymentDate: paymentDate.trim(),
           comment: comment.trim() || null,
-          registerInWispro,
+          approveInCrm,
           notifyClient,
+          clientName: linkPayload.name || saeClient.nombre,
+          cedula: linkPayload.cedula || saeClient.cedula,
+          saeAbonadoId: saeClient.abonadoId,
+          saeContractId: linkPayload.nroContrato || saeClient.nroContrato,
+          phoneId: client?.whatsapp_id || client?.phone || null,
         }),
       });
 
@@ -237,7 +301,7 @@ export const ManualPaymentDialog = ({
       }
 
       toast.success(
-        registerInWispro
+        approveInCrm
           ? `Pago aprobado en el CRM (Ref: ${cleanRef})`
           : `Pago guardado en bandeja del CRM para revisión (Ref: ${cleanRef})`,
       );
@@ -249,7 +313,7 @@ export const ManualPaymentDialog = ({
         amountBs: numericBs && Number.isFinite(numericBs) ? numericBs : undefined,
         bank: bank.trim(),
         transactionCode: cleanRef,
-        registeredInWispro: registerInWispro,
+        approvedInCrm: approveInCrm,
       });
 
       onOpenChange(false);
@@ -354,27 +418,13 @@ export const ManualPaymentDialog = ({
             {/* Right side: Extracted and Editable Form */}
             <div className="flex flex-col gap-4 md:col-span-7">
               {/* Client Info Banner */}
-              <div className="flex items-center justify-between rounded-xl border border-border/60 bg-muted/20 p-3 text-xs">
-                <div>
-                  <div className="font-semibold text-foreground">
-                    {client?.name || "Cliente desconocido"}
-                  </div>
-                  <div className="text-muted-foreground font-mono">
-                    {client?.phone || client?.whatsapp_id || "Sin teléfono"}
-                  </div>
-                </div>
-                {isClientLinked ? (
-                  <Badge variant="success" className="gap-1">
-                    <CheckCircle2 className="size-3" aria-hidden="true" />
-                    Vinculado a Wispro
-                  </Badge>
-                ) : (
-                  <Badge variant="warning" className="gap-1">
-                    <AlertCircle className="size-3" aria-hidden="true" />
-                    Sin vincular a Wispro
-                  </Badge>
-                )}
-              </div>
+              <SaeClientPicker
+                key={`${client?.id ?? "none"}-${client?.sae_abonado_id || client?.cedula || "buscar"}`}
+                agentId={currentAgent.id}
+                value={saeClient}
+                onChange={setSaeClient}
+                seedCedula={client?.sae_abonado_id ? null : client?.cedula}
+              />
 
               {/* Amounts Grid */}
               <div className="grid grid-cols-2 gap-3">
@@ -523,13 +573,13 @@ export const ManualPaymentDialog = ({
                     </span>
                   </div>
                   <Switch
-                    checked={registerInWispro}
-                    onCheckedChange={setRegisterInWispro}
+                    checked={approveInCrm}
+                    onCheckedChange={setApproveInCrm}
                     aria-label="Aprobar en el CRM"
                   />
                 </div>
 
-                {registerInWispro ? (
+                {approveInCrm ? (
                   <div className="mt-1 flex items-center justify-between border-t border-border/40 pt-2">
                     <div className="flex flex-col">
                       <span className="text-xs font-medium text-foreground">
@@ -570,7 +620,7 @@ export const ManualPaymentDialog = ({
               ) : (
                 <>
                   <CheckCircle2 className="size-4" aria-hidden="true" />
-                  {registerInWispro ? "Confirmar y aprobar" : "Guardar en bandeja"}
+                  {approveInCrm ? "Confirmar y aprobar" : "Guardar en bandeja"}
                 </>
               )}
             </Button>

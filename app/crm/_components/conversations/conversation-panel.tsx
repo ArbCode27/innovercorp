@@ -74,7 +74,7 @@ interface ConversationPanelProps {
     amountBs?: number;
     bank: string;
     transactionCode: string;
-    registeredInWispro: boolean;
+    approvedInCrm: boolean;
   }) => void;
   onResendMessage: (messageId: number) => Promise<void>;
   onAddNote: (content: string) => Promise<void>;

@@ -18,6 +18,8 @@ const payloadSchema = z.object({
   wisproClientId: z.string().optional().nullable(),
   clientName: z.string().optional().nullable(),
   cedula: z.string().optional().nullable(),
+  saeAbonadoId: z.string().trim().max(80).optional().nullable(),
+  saeContractId: z.string().trim().max(80).optional().nullable(),
   phoneId: z.string().optional().nullable(),
   agentId: z.coerce.number().int().positive(),
   amountUsd: z.coerce.number().positive(),
@@ -27,7 +29,8 @@ const payloadSchema = z.object({
   transactionCode: z.string().min(3),
   paymentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   comment: z.string().optional().nullable(),
-  registerInWispro: z.boolean().default(true),
+  registerInWispro: z.boolean().optional(),
+  approveInCrm: z.boolean().optional(),
   notifyClient: z.boolean().default(true),
 });
 
@@ -93,6 +96,8 @@ export async function POST(req: NextRequest) {
       wisproClientId: inputWisproClientId,
       clientName: inputClientName,
       cedula: inputCedula,
+      saeAbonadoId,
+      saeContractId,
       phoneId: inputPhoneId,
       agentId,
       amountUsd,
@@ -103,6 +108,7 @@ export async function POST(req: NextRequest) {
       paymentDate,
       comment,
       registerInWispro,
+      approveInCrm,
       notifyClient,
     } = parsed.data;
 
@@ -237,7 +243,8 @@ export async function POST(req: NextRequest) {
     let wisproPaymentResult: unknown = null;
     let externalPaymentId: string | null = null;
     let externalApiStatus: number | null = null;
-    let paymentStatus = registerInWispro ? "APROBADO" : "EN_PROCESO";
+    const approve = approveInCrm ?? registerInWispro ?? true;
+    let paymentStatus = approve ? "APROBADO" : "EN_PROCESO";
     const wisproInvoiceMatchMeta: Record<string, unknown> | null = null;
 
     // 5. Upsert into crm_payments
@@ -271,7 +278,9 @@ export async function POST(req: NextRequest) {
       amount_usd: amountUsd,
       bcv_rate: bcvRate || null,
       registered_at: nowIso,
-      registered_in_wispro: registerInWispro,
+      approved_in_crm: approve,
+      sae_abonado_id: saeAbonadoId?.trim() || null,
+      sae_id_contrato: saeContractId?.trim() || null,
       wispro_payment: wisproPaymentResult,
       wispro_invoice_match: wisproInvoiceMatchMeta,
       ...(isApproved ? { approved_at: nowIso } : {}),
@@ -385,7 +394,7 @@ export async function POST(req: NextRequest) {
         payment_amount_bs: amountBs || null,
         payment_bank: normalizedBank,
         payment_transaction_code: cleanTransactionCode,
-        payment_in_wispro: registerInWispro,
+        payment_approved: approve,
       };
 
       await supabase
@@ -395,7 +404,7 @@ export async function POST(req: NextRequest) {
     }
 
     // 7. If notifyClient and registerInWispro, send WhatsApp notice
-    if (registerInWispro && resolvedConversationId) {
+    if (approve && resolvedConversationId) {
       try {
         const settings = await getCrmSettings(supabase);
         await applyPaymentApprovedLabels(
@@ -408,7 +417,7 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    if (notifyClient && registerInWispro && customerPhone) {
+    if (notifyClient && approve && customerPhone) {
       try {
         const settings = await getCrmSettings(supabase);
         const noticeText = buildPaymentSuccessMessage({
@@ -444,7 +453,7 @@ export async function POST(req: NextRequest) {
       paymentId,
       payment: savedPaymentRecord,
       status: paymentStatus,
-      registeredInWispro: registerInWispro,
+      approvedInCrm: approve,
       wisproPayment: wisproPaymentResult,
       amountUsd,
       amountBs,
