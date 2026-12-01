@@ -47,6 +47,8 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SaePaymentActions } from "./sae-payment-actions";
+import { ClientOriginBadge } from "../shared/client-origin-badge";
+import type { Client } from "../../_lib/types";
 
 interface PaymentsTableProps {
   payments: CrmPayment[];
@@ -58,6 +60,7 @@ interface PaymentsTableProps {
   onEdit?: (payment: CrmPayment) => void;
   agentId?: number | null;
   onSaePaymentUpdated?: (payment: CrmPayment) => void;
+  clientsById?: Map<number, Client>;
 }
 
 const PaymentValue = ({
@@ -87,6 +90,7 @@ export const PaymentsTable = ({
   onEdit,
   agentId = null,
   onSaePaymentUpdated,
+  clientsById,
 }: PaymentsTableProps) => {
   const [paymentForManualApproval, setPaymentForManualApproval] =
     useState<CrmPayment | null>(null);
@@ -173,8 +177,13 @@ export const PaymentsTable = ({
                     </div>
                   </TableCell>
                   <TableCell>
-                    <div className={`font-medium ${CRM_SURFACES.textPrimary}`}>
-                      <PaymentValue value={clientName} />
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <div className={`font-medium ${CRM_SURFACES.textPrimary}`}>
+                        <PaymentValue value={clientName} />
+                      </div>
+                      {payment.client_id && clientsById?.get(payment.client_id) ? (
+                        <ClientOriginBadge client={clientsById.get(payment.client_id)} />
+                      ) : null}
                     </div>
                     {payment.comment ? (
                       <div

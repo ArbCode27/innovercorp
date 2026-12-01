@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, useTransition } from "react";
+import { useCallback, useEffect, useMemo, useState, useTransition } from "react";
 import { FileSpreadsheet, HandCoins, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { CRM_SURFACES } from "../../_lib/crm-theme";
@@ -12,7 +12,7 @@ import type {
 } from "../../_lib/payments";
 import { formatPaymentField, normalizeReceptorBank } from "../../_lib/payments";
 import { roundMoney } from "../../_lib/payment-amount-compare";
-import type { Agent } from "../../_lib/types";
+import type { Agent, Client } from "../../_lib/types";
 import { Button } from "@/components/ui/button";
 import { LoadingState } from "../shared/loading-state";
 import { PaymentsBankCards } from "./payments-bank-cards";
@@ -64,6 +64,7 @@ export type PaymentReviewedPayload = {
 
 interface PaymentsViewProps {
   currentAgent?: Pick<Agent, "id" | "name"> | null;
+  clients?: Client[];
   onOpenClientChat?: (conversationId: number) => void;
   /** After approve/reject: sync inbox assignment locally (no full CRM reload). */
   onPaymentReviewed?: (payload: PaymentReviewedPayload) => void | Promise<void>;
@@ -71,9 +72,15 @@ interface PaymentsViewProps {
 
 export const PaymentsView = ({
   currentAgent,
+  clients = [],
   onOpenClientChat,
   onPaymentReviewed,
 }: PaymentsViewProps) => {
+  const clientsById = useMemo(() => {
+    const map = new Map<number, Client>();
+    for (const client of clients) map.set(client.id, client);
+    return map;
+  }, [clients]);
   const [searchTerm, setSearchTerm] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [dateRange, setDateRange] = useState<PaymentsDateRange>(DEFAULT_DATE_RANGE);
@@ -583,6 +590,7 @@ export const PaymentsView = ({
               onEdit={setEditingPayment}
               agentId={currentAgent?.id ?? null}
               onSaePaymentUpdated={handleSaePaymentUpdated}
+              clientsById={clientsById}
             />
             <PaymentsPagination
               page={page}

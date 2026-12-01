@@ -11,6 +11,7 @@ import { CRM_SURFACES } from "../../_lib/crm-theme";
 import type { Client, Ticket } from "../../_lib/types";
 import { AvatarInitials } from "../shared/avatar-initials";
 import { StatusBadge } from "../shared/status-badge";
+import { ClientOriginBadge } from "../shared/client-origin-badge";
 
 interface ClientsTableProps {
   clients: Client[];
@@ -20,10 +21,11 @@ interface ClientsTableProps {
 export const ClientsTable = ({ clients, tickets }: ClientsTableProps) => (
   <Card className="overflow-hidden py-0">
     <div className="overflow-x-auto">
-      <Table className="min-w-[720px]">
+      <Table className="min-w-[820px]">
       <TableHeader>
         <TableRow className={`${CRM_SURFACES.border} hover:bg-transparent`}>
           <TableHead className={CRM_SURFACES.textMuted}>Cliente</TableHead>
+          <TableHead className={CRM_SURFACES.textMuted}>Origen</TableHead>
           <TableHead className={CRM_SURFACES.textMuted}>Teléfono</TableHead>
           <TableHead className={CRM_SURFACES.textMuted}>Plan</TableHead>
           <TableHead className={CRM_SURFACES.textMuted}>Zona</TableHead>
@@ -52,6 +54,9 @@ export const ClientsTable = ({ clients, tickets }: ClientsTableProps) => (
                     <span className={`font-medium ${CRM_SURFACES.textPrimary}`}>{client.name}</span>
                   </div>
                 </TableCell>
+                <TableCell>
+                  <ClientOriginBadge client={client} />
+                </TableCell>
                 <TableCell className={`font-mono ${CRM_SURFACES.textMuted}`}>{client.phone}</TableCell>
                 <TableCell className={CRM_SURFACES.textSecondary}>{client.plan || "—"}</TableCell>
                 <TableCell className={CRM_SURFACES.textMuted}>{client.zone || "—"}</TableCell>
@@ -70,7 +75,7 @@ export const ClientsTable = ({ clients, tickets }: ClientsTableProps) => (
           })
         ) : (
           <TableRow className={CRM_SURFACES.border}>
-            <TableCell colSpan={6} className={`h-24 text-center ${CRM_SURFACES.textMuted}`}>
+            <TableCell colSpan={7} className={`h-24 text-center ${CRM_SURFACES.textMuted}`}>
               Sin clientes aún.
             </TableCell>
           </TableRow>

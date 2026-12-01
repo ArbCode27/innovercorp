@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { StatusBadge } from "../shared/status-badge";
 import { CrmThemeToggle } from "../shell/crm-theme-toggle";
 import { AgentControlBadge } from "./agent-control-badge";
+import { ClientOriginBadge } from "../shared/client-origin-badge";
 import { ConversationActionsDrawer } from "./conversation-actions-drawer";
 
 interface ConversationHeaderProps {
@@ -105,9 +106,12 @@ export const ConversationHeader = ({
             />
           </div>
           <div className="min-w-0 flex-1">
-            <h2 className={`truncate text-base font-semibold ${CRM_SURFACES.textPrimary}`}>
-              {displayName}
-            </h2>
+            <div className="flex min-w-0 items-center gap-2">
+              <h2 className={`truncate text-base font-semibold ${CRM_SURFACES.textPrimary}`}>
+                {displayName}
+              </h2>
+              <ClientOriginBadge client={client} />
+            </div>
             <div className={`mt-1 text-xs ${CRM_SURFACES.textMuted}`}>
               <span>{phone}</span>
             </div>

@@ -1,7 +1,6 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { Badge } from "@/components/ui/badge";
 import { CRM_SURFACES } from "../../_lib/crm-theme";
 import {
   formatClientDebt,
@@ -14,6 +13,8 @@ import { AvatarInitials } from "../shared/avatar-initials";
 import { Button } from "@/components/ui/button";
 import { digitsOnly } from "@/lib/sae/contract";
 import { SaeChatProfile } from "./sae-chat-profile";
+import { ClientOriginBadge } from "../shared/client-origin-badge";
+import { clientBillingOrigin } from "../../_lib/client-origin";
 
 interface ClientProfileSectionProps {
   client: Client;
@@ -78,12 +79,14 @@ export const ClientProfileSection = ({
           size="lg"
         />
         <div className="min-w-0 flex-1">
-          <p className={`truncate text-sm font-semibold ${CRM_SURFACES.textPrimary}`}>
-            {client.name}
-          </p>
+          <div className="flex min-w-0 items-center gap-2">
+            <p className={`truncate text-sm font-semibold ${CRM_SURFACES.textPrimary}`}>
+              {client.name}
+            </p>
+            <ClientOriginBadge client={client} />
+          </div>
           {client.wispro_id ? (
             <div className="mt-1 flex flex-wrap items-center gap-1.5">
-              <Badge variant="success">Vinculado</Badge>
               {onOpenWispro ? (
                 <Button
                   type="button"
@@ -106,7 +109,7 @@ export const ClientProfileSection = ({
                 </Button>
               ) : null}
             </div>
-          ) : onOpenWispro ? (
+          ) : onOpenWispro && clientBillingOrigin(client) === "sin_ficha" ? (
             <Button
               type="button"
               variant="secondary"

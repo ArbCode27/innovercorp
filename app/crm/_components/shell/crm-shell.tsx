@@ -221,6 +221,7 @@ export const CrmShell = () => {
             {activeView === "payments" ? (
               <PaymentsView
                 currentAgent={auth.agent}
+                clients={crm.clients}
                 onPaymentReviewed={async ({
                   conversationId,
                   agentId,

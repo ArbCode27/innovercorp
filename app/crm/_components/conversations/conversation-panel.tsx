@@ -30,6 +30,7 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { CRM_SURFACES } from "../../_lib/crm-theme";
 import { getManualPaymentBlockReason } from "../../_lib/client-profile-utils";
+import { clientBillingOrigin } from "../../_lib/client-origin";
 import type { CrmWisproCaso } from "@/lib/crm-wispro-casos";
 import type { Agent, Client, Conversation, Label, Message, QuickReply, WisproCustomer, WisproSearchResult } from "../../_lib/types";
 import { AssignAgentDialog } from "../agents/assign-agent-dialog";
@@ -238,7 +239,7 @@ export const ConversationPanel = ({
     }
   };
 
-  const showUnknownBanner = !client || !client.wispro_id;
+  const showUnknownBanner = clientBillingOrigin(client) === "sin_ficha";
 
   return (
     <section className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">

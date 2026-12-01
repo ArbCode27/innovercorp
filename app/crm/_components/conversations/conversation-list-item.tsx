@@ -17,6 +17,8 @@ import { LabelChip } from "../shared/label-chip";
 import { StatusBadge } from "../shared/status-badge";
 import { UnreadCountBadge } from "../shared/unread-count-badge";
 import { AgentControlBadge } from "./agent-control-badge";
+import { ClientOriginBadge } from "../shared/client-origin-badge";
+import { CLIENT_ORIGIN_LABEL, clientBillingOrigin } from "../../_lib/client-origin";
 
 interface ConversationListItemProps {
   conversation: Conversation;
@@ -69,6 +71,7 @@ export const ConversationListItem = ({
       aria-label={[
         isSelectionMode ? (isSelected ? "Seleccionado" : "No seleccionado") : null,
         displayName,
+        client ? CLIENT_ORIGIN_LABEL[clientBillingOrigin(client)] : "Sin ficha",
         hasUnread ? `${unreadCount} mensajes sin leer` : null,
         hasOpenTicket ? "ticket activo" : null,
         agentControlName ? `asesor ${agentControlName}` : isHuman ? "modo humano" : "bot",
@@ -108,15 +111,18 @@ export const ConversationListItem = ({
         />
         <div className="min-w-0 flex-1">
           <div className="flex items-start justify-between gap-2">
-            <p
-              className={cn(
-                "truncate text-sm",
-                hasUnread || isActive
-                  ? `font-semibold ${CRM_SURFACES.textPrimary}`
-                  : `font-medium ${CRM_SURFACES.textPrimary}`,
-              )}>
-              {displayName}
-            </p>
+            <div className="flex min-w-0 items-center gap-1.5">
+              <p
+                className={cn(
+                  "truncate text-sm",
+                  hasUnread || isActive
+                    ? `font-semibold ${CRM_SURFACES.textPrimary}`
+                    : `font-medium ${CRM_SURFACES.textPrimary}`,
+                )}>
+                {displayName}
+              </p>
+              <ClientOriginBadge client={client} className="text-[10px]" />
+            </div>
             <div className="flex shrink-0 items-center gap-1.5">
               <span
                 className={cn(
