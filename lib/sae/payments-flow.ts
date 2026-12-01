@@ -1,6 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { CrmPayment } from "@/app/api/crm/_lib/crm-payments";
-import { isAllowedCollectionAccount } from "@/app/crm/_lib/payments";
 import {
   asRecord,
   buildSaePaymentBody,
@@ -24,7 +23,7 @@ import {
   type SaeBankAccount,
   type SaeStage,
 } from "./contract";
-import { fetchSaeBankAccounts, postSaePayment, searchSaeAbonados, type SaeCredentials } from "./http";
+import { postSaePayment, searchSaeAbonados, type SaeCredentials } from "./http";
 import { listActiveSaeAccounts, loadSaeChannelAccounts, readStoredResult } from "./store";
 
 type SaePaymentResult = {
@@ -266,10 +265,15 @@ export const reconcilePaymentInSae = async (input: {
     return { ok: true, payment: input.payment, error: null };
   }
 
-  const catalog = (await fetchSaeBankAccounts(input.credentials)).filter((account) =>
-    isAllowedCollectionAccount(account),
-  );
-  const account = catalog.find((row) => row.id_cuba === input.idCuba);
+  const catalog = await listActiveSaeAccounts(input.supabase, input.organizationId);
+  const selected = catalog.find((row) => row.id_cuba === input.idCuba);
+  const account = selected
+    ? {
+        id_cuba: selected.id_cuba,
+        banco: String(selected.banco || ""),
+        numero_cuenta: String(selected.numero_cuenta || ""),
+      }
+    : null;
   if (!account) {
     return {
       ok: false,

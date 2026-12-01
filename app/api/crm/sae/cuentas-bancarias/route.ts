@@ -1,7 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { isAllowedCollectionAccount } from "@/app/crm/_lib/payments";
-import { fetchSaeBankAccounts } from "@/lib/sae/http";
-import { loadSaeCredentials } from "@/lib/sae/store";
+import { listActiveSaeAccounts, loadSaeCredentials } from "@/lib/sae/store";
 import { requireCrmSession } from "../../_lib/crm-session";
 
 export const dynamic = "force-dynamic";
@@ -16,10 +14,15 @@ export const GET = async (request: NextRequest) => {
   }
 
   try {
-    const data = (await fetchSaeBankAccounts(loaded.credentials)).filter((account) =>
-      isAllowedCollectionAccount(account),
-    );
-    return NextResponse.json({ success: true, data });
+    const accounts = await listActiveSaeAccounts(session.supabase, session.organizationId);
+    return NextResponse.json({
+      success: true,
+      data: accounts.map((account) => ({
+        id_cuba: account.id_cuba,
+        banco: account.banco || "",
+        numero_cuenta: account.numero_cuenta || "",
+      })),
+    });
   } catch (error) {
     return NextResponse.json(
       {

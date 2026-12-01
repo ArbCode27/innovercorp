@@ -4,6 +4,15 @@ import { useCallback, useEffect, useState } from "react";
 import { Loader2, PlugZap } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -27,6 +36,7 @@ type SaeAccount = {
   banco: string | null;
   numero_cuenta: string | null;
   receptor_bank: string | null;
+  is_active?: boolean;
 };
 
 type SaeIntegration = {
@@ -62,6 +72,9 @@ export const SaeIntegrationSettingsSection = ({
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
+  const [isPickerOpen, setIsPickerOpen] = useState(false);
+  const [catalog, setCatalog] = useState<SaeAccount[]>([]);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [importLabel, setImportLabel] = useState("");
 
   const load = useCallback(async () => {
@@ -183,23 +196,61 @@ export const SaeIntegrationSettingsSection = ({
   };
 
   const handleImportAccounts = async () => {
-    if (!currentAgent || isSaving) return;
+    if (!currentAgent || !isAdmin || isSaving) return;
     setIsSaving(true);
     try {
       const response = await fetch("/api/crm/integrations/sae", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ agent_id: currentAgent.id, action: "sync_accounts" }),
+        body: JSON.stringify({ agent_id: currentAgent.id, action: "preview_accounts" }),
       });
       const payload = (await response.json()) as {
         error?: string;
-        sae_accounts?: { count: number; error: string | null };
+        sae_accounts?: { error?: string | null; accounts?: SaeAccount[] };
       };
       if (!response.ok) throw new Error(payload.error || "No se pudieron importar las cuentas");
-      finishAccountsToast("Cuentas importadas", payload.sae_accounts || {});
-      await load();
+      if (payload.sae_accounts?.error) throw new Error(payload.sae_accounts.error);
+      const nextCatalog = payload.sae_accounts?.accounts || [];
+      setCatalog(nextCatalog);
+      setSelectedIds(nextCatalog.filter((account) => account.is_active).map((account) => account.id_cuba));
+      setIsPickerOpen(true);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "No se pudieron importar las cuentas");
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleToggleAccount = (id: string, checked: boolean) => {
+    setSelectedIds((current) =>
+      checked ? [...new Set([...current, id])] : current.filter((item) => item !== id),
+    );
+  };
+
+  const handleConfirmAccounts = async () => {
+    if (!currentAgent || !isAdmin || isSaving) return;
+    setIsSaving(true);
+    try {
+      const response = await fetch("/api/crm/integrations/sae", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          agent_id: currentAgent.id,
+          action: "activate_accounts",
+          active_ids: selectedIds,
+        }),
+      });
+      const payload = (await response.json()) as { error?: string };
+      if (!response.ok) throw new Error(payload.error || "No se pudieron activar las cuentas");
+      toast.success(
+        selectedIds.length
+          ? `Quedaron activas ${selectedIds.length} cuentas.`
+          : "No quedó ninguna cuenta activa.",
+      );
+      setIsPickerOpen(false);
+      await load();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "No se pudieron activar las cuentas");
     } finally {
       setIsSaving(false);
     }
@@ -393,18 +444,82 @@ export const SaeIntegrationSettingsSection = ({
           <p className={`text-sm ${CRM_SURFACES.textMuted}`}>No hay cuentas activas.</p>
         )}
         <p className={`text-xs ${CRM_SURFACES.textMuted}`}>
-          Solo se publican Bancamiga, Banplus, Binance, Tarjeta de Débito, Zelle y PayPal.
+          El registro y la conciliación usan solo las cuentas que actives al importar.
         </p>
         <Button
           type="button"
           variant="outline"
-          disabled={!currentAgent || isSaving || !integration?.has_credentials}
+          disabled={!isAdmin || isSaving || !integration?.has_credentials}
           onClick={() => void handleImportAccounts()}
           aria-label="Importar cuentas de SAE">
           {isSaving ? <Loader2 className="mr-2 size-4 animate-spin" /> : null}
           Importar cuentas
         </Button>
       </div>
+
+      <Dialog open={isPickerOpen} onOpenChange={setIsPickerOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Activar cuentas de SAE</DialogTitle>
+            <DialogDescription>
+              Marca las cuentas que el bot puede usar al registrar un pago. Las demás quedan guardadas, pero inactivas.
+            </DialogDescription>
+          </DialogHeader>
+          {catalog.length ? (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <p className={`text-xs ${CRM_SURFACES.textMuted}`}>
+                  {selectedIds.length} de {catalog.length} seleccionadas
+                </p>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() =>
+                    setSelectedIds(
+                      selectedIds.length === catalog.length
+                        ? []
+                        : catalog.map((account) => account.id_cuba),
+                    )
+                  }>
+                  {selectedIds.length === catalog.length ? "Quitar todas" : "Seleccionar todas"}
+                </Button>
+              </div>
+              <ul className="max-h-80 space-y-2 overflow-y-auto pr-1">
+                {catalog.map((account) => {
+                  const checked = selectedIds.includes(account.id_cuba);
+                  const label = `${account.banco || account.receptor_bank || "Banco"} · ${account.numero_cuenta || "sin número"}`;
+                  return (
+                    <li key={account.id_cuba}>
+                      <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-border/70 px-3 py-2">
+                        <Checkbox
+                          checked={checked}
+                          onCheckedChange={(value) => handleToggleAccount(account.id_cuba, value === true)}
+                          aria-label={label}
+                        />
+                        <span className={`text-sm ${CRM_SURFACES.textPrimary}`}>{label}</span>
+                      </label>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ) : (
+            <p className={`text-sm ${CRM_SURFACES.textMuted}`}>SAE no devolvió cuentas bancarias.</p>
+          )}
+          <DialogFooter>
+            <Button type="button" variant="secondary" onClick={() => setIsPickerOpen(false)}>
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              disabled={!catalog.length || isSaving}
+              onClick={() => void handleConfirmAccounts()}>
+              {isSaving ? "Guardando…" : "Activar seleccionadas"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {integration?.has_credentials ? (
         <div className="mt-5 space-y-3">

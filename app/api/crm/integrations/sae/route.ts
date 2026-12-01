@@ -13,6 +13,7 @@ import {
   publicIntegrationFromRow,
   saveSaeChannelAccounts,
   saveSaeIntegration,
+  setActiveSaeAccounts,
   syncSaeAccounts,
 } from "@/lib/sae/store";
 import { requireCrmSession } from "../../_lib/crm-session";
@@ -98,7 +99,7 @@ export const POST = async (request: NextRequest) => {
 
   const action =
     body && typeof body === "object" && "action" in body ? String(body.action || "") : "";
-  if (action === "sync_accounts") {
+  if (action === "preview_accounts" || action === "sync_accounts") {
     const saeAccounts = await syncSaeAccounts(
       session.supabase,
       session.organizationId,
@@ -108,6 +109,38 @@ export const POST = async (request: NextRequest) => {
       integration: publicIntegrationFromRow(loaded.row),
       sae_accounts: saeAccounts,
     });
+  }
+
+  if (action === "activate_accounts") {
+    const admin = await requireCrmSession(request, {
+      body,
+      admin: true,
+      adminMessage: "Solo un administrador puede activar cuentas",
+    });
+    if ("error" in admin) return admin.error;
+
+    const ids = Array.isArray((body as { active_ids?: unknown }).active_ids)
+      ? (body as { active_ids: unknown[] }).active_ids
+          .map((id) => String(id || "").trim())
+          .filter(Boolean)
+      : null;
+    if (!ids || ids.length > 200) {
+      return NextResponse.json({ error: "Selecciona las cuentas a activar" }, { status: 400 });
+    }
+
+    try {
+      const accounts = await setActiveSaeAccounts(
+        session.supabase,
+        session.organizationId,
+        ids,
+      );
+      return NextResponse.json({ ok: true, sae_accounts: accounts });
+    } catch (error) {
+      return NextResponse.json(
+        { error: error instanceof Error ? error.message : "No se pudieron activar las cuentas" },
+        { status: 400 },
+      );
+    }
   }
 
   const verified = await verifySaeCredentials(loaded.credentials);

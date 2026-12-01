@@ -1,8 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import {
-  isAllowedCollectionAccount,
-  officialReceptorBank,
-} from "@/app/crm/_lib/payments";
+import { officialReceptorBank } from "@/app/crm/_lib/payments";
 import {
   decryptIntegrationSecret,
   encryptIntegrationSecret,
@@ -216,6 +213,23 @@ export const disconnectSaeIntegration = async (
   if (error) throw new Error(error.message);
 };
 
+const mapSaeAccountRow = (
+  account: SaeBankAccount,
+  index: number,
+  isActive: boolean,
+  syncedAt: string,
+  organizationId: string,
+) => ({
+  organization_id: organizationId,
+  id_cuba: account.id_cuba,
+  banco: account.banco || null,
+  numero_cuenta: account.numero_cuenta || null,
+  receptor_bank: officialReceptorBank(account.banco),
+  is_active: isActive,
+  sort_order: index,
+  synced_at: syncedAt,
+});
+
 export const syncSaeAccounts = async (
   supabase: SupabaseClient,
   organizationId: string,
@@ -227,41 +241,44 @@ export const syncSaeAccounts = async (
   } catch (error) {
     return {
       count: 0,
+      accounts: [] as SaeAccountRow[],
       error: error instanceof Error ? error.message : "No se pudo sincronizar el catálogo",
     };
   }
 
+  const { data: current, error: currentError } = await supabase
+    .from("organization_sae_accounts")
+    .select("id_cuba, is_active")
+    .eq("organization_id", organizationId);
+
+  if (currentError) {
+    return { count: 0, accounts: [] as SaeAccountRow[], error: currentError.message };
+  }
+
+  const activeById = new Map(
+    (current || []).map((row) => [String(row.id_cuba), Boolean(row.is_active)]),
+  );
   const now = new Date().toISOString();
-  const rows = accounts
-    .filter((account) => isAllowedCollectionAccount(account))
-    .map((account, index) => ({
-      organization_id: organizationId,
-      id_cuba: account.id_cuba,
-      banco: account.banco || null,
-      numero_cuenta: account.numero_cuenta || null,
-      receptor_bank: officialReceptorBank(account.banco),
-      is_active: true,
-      sort_order: index,
-      synced_at: now,
-    }));
+  const rows = accounts.map((account, index) =>
+    mapSaeAccountRow(
+      account,
+      index,
+      activeById.get(account.id_cuba) ?? false,
+      now,
+      organizationId,
+    ),
+  );
 
   for (let index = 0; index < rows.length; index += 200) {
     const slice = rows.slice(index, index + 200);
     const { error } = await supabase
       .from("organization_sae_accounts")
       .upsert(slice, { onConflict: "organization_id,id_cuba" });
-    if (error) return { count: 0, error: error.message };
+    if (error) return { count: 0, accounts: [] as SaeAccountRow[], error: error.message };
   }
 
-  const { data: existing, error: listError } = await supabase
-    .from("organization_sae_accounts")
-    .select("id_cuba")
-    .eq("organization_id", organizationId);
-
-  if (listError) return { count: rows.length, error: listError.message };
-
   const keep = new Set(rows.map((row) => row.id_cuba));
-  const stale = (existing || [])
+  const stale = (current || [])
     .map((row) => String(row.id_cuba))
     .filter((id) => !keep.has(id));
 
@@ -271,10 +288,60 @@ export const syncSaeAccounts = async (
       .update({ is_active: false, synced_at: now })
       .eq("organization_id", organizationId)
       .in("id_cuba", stale);
-    if (error) return { count: rows.length, error: error.message };
+    if (error) return { count: rows.length, accounts: [] as SaeAccountRow[], error: error.message };
   }
 
-  return { count: rows.length, error: null as string | null };
+  return {
+    count: rows.length,
+    accounts: rows.map((row) => ({
+      id_cuba: row.id_cuba,
+      banco: row.banco,
+      numero_cuenta: row.numero_cuenta,
+      receptor_bank: row.receptor_bank,
+      is_active: row.is_active,
+      sort_order: row.sort_order,
+    })),
+    error: null as string | null,
+  };
+};
+
+export const setActiveSaeAccounts = async (
+  supabase: SupabaseClient,
+  organizationId: string,
+  activeIds: string[],
+) => {
+  const selected = [...new Set(activeIds.map((id) => id.trim()).filter(Boolean))];
+  const { data: existing, error: listError } = await supabase
+    .from("organization_sae_accounts")
+    .select("id_cuba")
+    .eq("organization_id", organizationId);
+
+  if (listError) throw new Error(listError.message);
+
+  const known = new Set((existing || []).map((row) => String(row.id_cuba)));
+  const unknown = selected.filter((id) => !known.has(id));
+  if (unknown.length) {
+    throw new Error("Hay cuentas que no están en el catálogo importado");
+  }
+
+  const now = new Date().toISOString();
+  const { error: clearError } = await supabase
+    .from("organization_sae_accounts")
+    .update({ is_active: false, synced_at: now })
+    .eq("organization_id", organizationId);
+
+  if (clearError) throw new Error(clearError.message);
+
+  if (selected.length) {
+    const { error } = await supabase
+      .from("organization_sae_accounts")
+      .update({ is_active: true, synced_at: now })
+      .eq("organization_id", organizationId)
+      .in("id_cuba", selected);
+    if (error) throw new Error(error.message);
+  }
+
+  return listActiveSaeAccounts(supabase, organizationId);
 };
 
 export const loadSaeChannelAccounts = async (
@@ -329,9 +396,7 @@ export const listActiveSaeAccounts = async (
     .order("sort_order", { ascending: true });
 
   if (error) throw new Error(error.message);
-  return ((data || []) as SaeAccountRow[]).filter((account) =>
-    isAllowedCollectionAccount(account),
-  );
+  return (data || []) as SaeAccountRow[];
 };
 
 export const toPaymentInstruction = (account: SaeAccountRow) => {
