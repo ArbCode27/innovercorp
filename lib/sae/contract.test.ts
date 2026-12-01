@@ -15,6 +15,7 @@ import {
   readAbonado,
   readSaePaymentSnapshot,
   resolveSaeCollectionAccount,
+  saePaymentContractId,
   saeContractStatus,
   shouldSkipSaeRegister,
   validateSaeSearchInput,
@@ -35,6 +36,14 @@ const abonado = (patch: Partial<SaeAbonadoListItem>): SaeAbonadoListItem => ({
 });
 
 describe("pickSaeContract", () => {
+  it("elige el abonado del contrato activo para el reporte", () => {
+    expect(
+      saePaymentContractId(
+        abonado({ abonadoId: "2", nroContrato: "CU000737", estado: "Activo" }),
+      ),
+    ).toBe("2");
+  });
+
   it("prefiere el contrato activo y usa el número de contrato", () => {
     const picked = pickSaeContract([
       abonado({ abonadoId: "1", nroContrato: "10", estado: "Inactivo" }),

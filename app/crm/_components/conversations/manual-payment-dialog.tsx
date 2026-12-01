@@ -271,6 +271,7 @@ export const ManualPaymentDialog = ({
         clientId?: number;
         cedula?: string | null;
         name?: string | null;
+        abonadoId?: string | null;
         nroContrato?: string | null;
       };
       if (!linkResponse.ok) {
@@ -299,8 +300,8 @@ export const ManualPaymentDialog = ({
           notifyClient,
           clientName: linkPayload.name || saeClient.nombre,
           cedula: linkPayload.cedula || saeClient.cedula,
-          saeAbonadoId: saeClient.abonadoId,
-          saeContractId: linkPayload.nroContrato || saeClient.nroContrato,
+          saeAbonadoId: linkPayload.abonadoId || saeClient.abonadoId,
+          saeContractId: linkPayload.abonadoId || saeClient.abonadoId,
           phoneId: client?.whatsapp_id || client?.phone || null,
         }),
       });

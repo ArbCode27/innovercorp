@@ -208,6 +208,7 @@ export const CreatePaymentDialog = ({
         clientId?: number;
         cedula?: string | null;
         name?: string | null;
+        abonadoId?: string | null;
         nroContrato?: string | null;
       };
       if (!linkResponse.ok) {
@@ -234,8 +235,8 @@ export const CreatePaymentDialog = ({
           notifyClient,
           clientName: linkPayload.name || selectedClient.nombre,
           cedula: linkPayload.cedula || selectedClient.cedula,
-          saeAbonadoId: selectedClient.abonadoId,
-          saeContractId: linkPayload.nroContrato || selectedClient.nroContrato,
+          saeAbonadoId: linkPayload.abonadoId || selectedClient.abonadoId,
+          saeContractId: linkPayload.abonadoId || selectedClient.abonadoId,
         }),
       });
 

@@ -209,6 +209,10 @@ export const readAbonado = (raw: unknown): SaeAbonadoListItem => {
 export const saeContractId = (item: SaeAbonadoListItem) =>
   item.nroContrato || item.abonadoId || null;
 
+/** Id que acepta el reporte de pagos. El número visible (CU000737) no sirve como id_contrato. */
+export const saePaymentContractId = (item: SaeAbonadoListItem) =>
+  item.abonadoId || item.nroContrato || null;
+
 const isActiveEstado = (estado: string | null) => {
   const value = String(estado || "").toLowerCase();
   return value.includes("activ") && !value.includes("inactiv");

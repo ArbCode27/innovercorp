@@ -8,6 +8,7 @@ import {
   paymentAmountForSae,
   paymentDateForSae,
   pickSaeContract,
+  saePaymentContractId,
   readAbonado,
   readAccountLastDigits,
   readSaePaymentSnapshot,
@@ -113,8 +114,8 @@ export const registerPaymentInSae = async (input: {
   }
 
   const snapshot = readSaePaymentSnapshot(payment.receipt_metadata);
-  let contractId = snapshot.id_contrato;
   let abonadoId = snapshot.abonado_id;
+  let contractId = abonadoId || snapshot.id_contrato;
   const cedula = digitsOnly(payment.cedula);
 
   if (!contractId) {
@@ -129,15 +130,16 @@ export const registerPaymentInSae = async (input: {
         .filter((item) => keepAbonadoForFranchise(item.franquiciaNombre, SAE_IMPORT_FRANCHISE)),
       cedula,
     );
-    if (!picked.contract || !picked.contractId) {
+    const paymentContractId = picked.contract ? saePaymentContractId(picked.contract) : null;
+    if (!picked.contract || !paymentContractId) {
       const message =
         picked.reason === "multiple"
           ? SAE_MULTIPLE_CONTRACTS_MESSAGE
           : SAE_NO_CONTRACT_MESSAGE;
       return failure(input.supabase, payment, "pendiente_contrato", "sae_registro_error", message);
     }
-    contractId = picked.contractId;
-    abonadoId = picked.contract.abonadoId;
+    contractId = paymentContractId;
+    abonadoId = picked.contract.abonadoId || paymentContractId;
   }
 
   let account = input.forcedAccount || null;
@@ -308,7 +310,7 @@ export const reconcilePaymentInSae = async (input: {
   }
 
   const snapshot = readSaePaymentSnapshot(payment.receipt_metadata);
-  const contractId = snapshot.id_contrato;
+  const contractId = snapshot.abonado_id || snapshot.id_contrato;
   if (!contractId) {
     return failure(
       input.supabase,
