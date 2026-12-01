@@ -526,6 +526,7 @@ export const ManualPaymentDialog = ({
                 />
                 <SaeAccountSelect
                   id="manual-sae-account"
+                  agentId={currentAgent.id}
                   value={saeAccount?.id_cuba || ""}
                   receiptBank={bank}
                   onChange={(account) => {

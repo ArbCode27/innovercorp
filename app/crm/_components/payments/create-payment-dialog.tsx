@@ -377,6 +377,7 @@ export const CreatePaymentDialog = ({
               />
               <SaeAccountSelect
                 id="create-sae-account"
+                agentId={currentAgent.id}
                 value={saeAccount?.id_cuba || ""}
                 receiptBank={bank}
                 onChange={(account) => {

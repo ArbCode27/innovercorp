@@ -670,6 +670,7 @@ export const EditPaymentDialog = ({
                     <div className="mt-3">
                       <SaeAccountSelect
                         id="edit-sae-account"
+                        agentId={currentAgent?.id || 0}
                         value={saeAccount?.id_cuba || ""}
                         receiptBank={bank}
                         seedLastDigits={

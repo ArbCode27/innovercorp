@@ -23,6 +23,7 @@ export type SaeAccountOption = SaeAccountCandidate & {
 
 interface SaeAccountSelectProps {
   id: string;
+  agentId: number;
   value: string;
   onChange: (account: SaeAccountOption | null) => void;
   receiptBank?: string;
@@ -38,6 +39,7 @@ const accountLabel = (account: SaeAccountOption) => {
 
 export const SaeAccountSelect = ({
   id,
+  agentId,
   value,
   onChange,
   receiptBank = "",
@@ -57,10 +59,19 @@ export const SaeAccountSelect = ({
   useEffect(() => {
     let cancelled = false;
     const loadAccounts = async () => {
+      if (!Number.isInteger(agentId) || agentId <= 0) {
+        setAccounts([]);
+        setError("Sesión del CRM requerida");
+        setIsLoading(false);
+        return;
+      }
+
       setIsLoading(true);
       setError("");
       try {
-        const response = await fetch("/api/crm/sae/cuentas-bancarias");
+        const response = await fetch(
+          `/api/crm/sae/cuentas-bancarias?agent_id=${agentId}`,
+        );
         const payload = (await response.json()) as {
           error?: string;
           data?: SaeAccountOption[];
@@ -82,7 +93,7 @@ export const SaeAccountSelect = ({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [agentId]);
 
   useEffect(() => {
     touched.current = false;
