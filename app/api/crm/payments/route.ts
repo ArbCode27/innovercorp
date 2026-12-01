@@ -18,6 +18,7 @@ import {
 } from "@/app/api/crm/_lib/payment-review-ownership";
 import { buildPaymentSuccessMessage } from "@/app/crm/_lib/payment-success-message";
 import { SAE_STAGES } from "@/lib/sae/contract";
+import { maybeAutoRegisterSaePayment } from "@/lib/sae/auto-register";
 
 type PaymentWithLatestInvoice = Awaited<
   ReturnType<typeof listCrmPayments>
@@ -384,6 +385,9 @@ const putPaymentSchema = z.object({
     .optional(),
   comment: z.string().trim().max(1000).nullable().optional(),
   status: z.enum(CRM_PAYMENT_STATUSES).optional(),
+  sae_account_id: z.string().trim().max(80).nullable().optional(),
+  sae_banco: z.string().trim().max(120).nullable().optional(),
+  sae_numero_cuenta: z.string().trim().max(40).nullable().optional(),
 });
 
 export async function GET(req: NextRequest) {
@@ -489,13 +493,27 @@ export async function PUT(req: NextRequest) {
       comment: parsed.data.comment,
       status: parsed.data.status,
       edited_by_agent_id: parsed.data.agent_id,
+      sae_account_id: parsed.data.sae_account_id,
+      sae_banco: parsed.data.sae_banco,
+      sae_numero_cuenta: parsed.data.sae_numero_cuenta,
     });
 
-    const [enriched] = await enrichPaymentsWithLatestInvoiceDate([updated]);
+    let saved = updated;
+    try {
+      const registered = await maybeAutoRegisterSaePayment(supabase, updated);
+      if (registered) saved = registered;
+    } catch (saeError) {
+      console.error(
+        "[CRM_PAYMENTS] sae_auto_register_failed",
+        saeError instanceof Error ? saeError.message : saeError,
+      );
+    }
+
+    const [enriched] = await enrichPaymentsWithLatestInvoiceDate([saved]);
 
     return NextResponse.json({
       ok: true,
-      payment: enriched || updated,
+      payment: enriched || saved,
     });
   } catch (error) {
     console.error("[CRM_PAYMENTS] edit_payment_failed", error);

@@ -27,8 +27,9 @@ import { Switch } from "@/components/ui/switch";
 import { CRM_SURFACES } from "../../_lib/crm-theme";
 import type { Agent } from "../../_lib/types";
 import { formatBcvRate, roundMoney } from "@/app/api/crm/_lib/dolarvzla-rate";
-import { normalizeReceptorBank, type CrmPayment } from "../../_lib/payments";
+import { normalizeReceptorBank, officialReceptorBank, type CrmPayment } from "../../_lib/payments";
 import { SaeClientPicker, type SaeClientPick } from "./sae-client-picker";
+import { SaeAccountSelect, type SaeAccountOption } from "./sae-account-select";
 
 interface CreatePaymentDialogProps {
   open: boolean;
@@ -61,6 +62,7 @@ export const CreatePaymentDialog = ({
   onPaymentCreated,
 }: CreatePaymentDialogProps) => {
   const [selectedClient, setSelectedClient] = useState<SaeClientPick | null>(null);
+  const [saeAccount, setSaeAccount] = useState<SaeAccountOption | null>(null);
 
   // Form states
   const [amountBs, setAmountBs] = useState<string>("");
@@ -83,6 +85,7 @@ export const CreatePaymentDialog = ({
       setAmountBs("");
       setAmountUsd("");
       setBank("");
+      setSaeAccount(null);
       setTransactionCode("");
       setPaymentDate(getTodayInCaracas());
       setComment("");
@@ -170,6 +173,11 @@ export const CreatePaymentDialog = ({
       return;
     }
 
+    if (!saeAccount?.id_cuba) {
+      toast.error("Elige la cuenta SAE que recibe el pago");
+      return;
+    }
+
     if (!paymentDate.trim()) {
       toast.error("Indica la fecha del pago");
       return;
@@ -216,6 +224,9 @@ export const CreatePaymentDialog = ({
           amountBs: numericBs && Number.isFinite(numericBs) ? numericBs : null,
           bcvRate: bcvRate > 0 ? bcvRate : null,
           bank: bank.trim(),
+          saeAccountId: saeAccount.id_cuba,
+          saeAccountBank: saeAccount.banco,
+          saeAccountNumber: saeAccount.numero_cuenta,
           transactionCode: cleanRef,
           paymentDate: paymentDate.trim(),
           comment: comment.trim() || null,
@@ -363,6 +374,18 @@ export const CreatePaymentDialog = ({
                 onChange={(e) => setBank(e.target.value)}
                 className="mt-1"
                 required
+              />
+              <SaeAccountSelect
+                id="create-sae-account"
+                value={saeAccount?.id_cuba || ""}
+                receiptBank={bank}
+                onChange={(account) => {
+                  setSaeAccount(account);
+                  if (!account) return;
+                  const label =
+                    officialReceptorBank(account.receptor_bank || account.banco) || account.banco;
+                  if (label) setBank(label);
+                }}
               />
             </div>
 

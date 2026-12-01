@@ -852,6 +852,9 @@ export type UpdateCrmPaymentDetailsInput = {
   comment?: string | null;
   status?: CrmPaymentStatus;
   edited_by_agent_id?: number | null;
+  sae_account_id?: string | null;
+  sae_banco?: string | null;
+  sae_numero_cuenta?: string | null;
 };
 
 export const updateCrmPaymentDetails = async (
@@ -920,6 +923,15 @@ export const updateCrmPaymentDetails = async (
     last_edited_at: new Date().toISOString(),
     ...(input.edited_by_agent_id
       ? { last_edited_by_agent_id: input.edited_by_agent_id }
+      : {}),
+    ...(input.sae_account_id
+      ? {
+          sae_id_cuba: input.sae_account_id.trim(),
+          sae_banco: input.sae_banco?.trim() || null,
+          sae_numero_cuenta: input.sae_numero_cuenta?.trim() || null,
+          sae_registro_error: null,
+          ...(!existingMeta.sae_registro_at ? { sae_stage: "pendiente_cuenta" } : {}),
+        }
       : {}),
   };
 

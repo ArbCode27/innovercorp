@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { listActiveSaeAccounts, loadSaeCredentials } from "@/lib/sae/store";
+import { listActiveSaeAccounts, loadSaeChannelAccounts, loadSaeCredentials } from "@/lib/sae/store";
 import { requireCrmSession } from "../../_lib/crm-session";
 
 export const dynamic = "force-dynamic";
@@ -14,13 +14,18 @@ export const GET = async (request: NextRequest) => {
   }
 
   try {
-    const accounts = await listActiveSaeAccounts(session.supabase, session.organizationId);
+    const [accounts, channelAccounts] = await Promise.all([
+      listActiveSaeAccounts(session.supabase, session.organizationId),
+      loadSaeChannelAccounts(session.supabase, session.organizationId),
+    ]);
     return NextResponse.json({
       success: true,
+      channel_accounts: channelAccounts,
       data: accounts.map((account) => ({
         id_cuba: account.id_cuba,
         banco: account.banco || "",
         numero_cuenta: account.numero_cuenta || "",
+        receptor_bank: account.receptor_bank,
       })),
     });
   } catch (error) {

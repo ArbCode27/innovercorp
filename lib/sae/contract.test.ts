@@ -288,6 +288,22 @@ describe("pagos SAE", () => {
         channelAccounts: {},
       }).reason,
     ).toBe("none");
+
+    expect(
+      resolveSaeCollectionAccount({
+        receiptBank: "Bancamiga",
+        lastDigits: "",
+        accounts: [
+          {
+            id_cuba: "9",
+            banco: "Banca Amiga",
+            numero_cuenta: "0172000000001111",
+            receptor_bank: "Bancamiga",
+          },
+        ],
+        channelAccounts: {},
+      }).account?.id_cuba,
+    ).toBe("9");
   });
 });
 

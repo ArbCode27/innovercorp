@@ -50,7 +50,9 @@ import {
   type CrmPayment,
   type CrmPaymentStatus,
   normalizeReceptorBank,
+  officialReceptorBank,
 } from "../../_lib/payments";
+import { SaeAccountSelect, type SaeAccountOption } from "./sae-account-select";
 import { formatBcvRate, roundMoney } from "@/app/api/crm/_lib/dolarvzla-rate";
 
 interface EditPaymentDialogProps {
@@ -94,6 +96,7 @@ export const EditPaymentDialog = ({
   const [phone, setPhone] = useState<string>("");
   const [amount, setAmount] = useState<string>("");
   const [bank, setBank] = useState<string>("");
+  const [saeAccount, setSaeAccount] = useState<SaeAccountOption | null>(null);
   const [transactionCode, setTransactionCode] = useState<string>("");
   const [paymentDate, setPaymentDate] = useState<string>("");
   const [status, setStatus] = useState<CrmPaymentStatus>("EN_PROCESO");
@@ -121,6 +124,22 @@ export const EditPaymentDialog = ({
     setPhone(payment.phone_id || "");
     setAmount(payment.amount != null ? String(payment.amount) : "");
     setBank(payment.bank || "");
+    const metadata =
+      payment.receipt_metadata && typeof payment.receipt_metadata === "object"
+        ? payment.receipt_metadata
+        : null;
+    const savedAccountId =
+      metadata && typeof metadata.sae_id_cuba === "string" ? metadata.sae_id_cuba : "";
+    setSaeAccount(
+      savedAccountId
+        ? {
+            id_cuba: savedAccountId,
+            banco: typeof metadata?.sae_banco === "string" ? metadata.sae_banco : "",
+            numero_cuenta:
+              typeof metadata?.sae_numero_cuenta === "string" ? metadata.sae_numero_cuenta : "",
+          }
+        : null,
+    );
     setTransactionCode(payment.transaction_code || "");
     setPaymentDate(
       payment.payment_date ? payment.payment_date.slice(0, 10) : "",
@@ -190,6 +209,12 @@ export const EditPaymentDialog = ({
     const origCedula = (payment.cedula || "").trim();
     const origPhone = (payment.phone_id || "").trim();
     const origBank = (payment.bank || "").trim();
+    const origAccountId =
+      payment.receipt_metadata &&
+      typeof payment.receipt_metadata === "object" &&
+      typeof payment.receipt_metadata.sae_id_cuba === "string"
+        ? payment.receipt_metadata.sae_id_cuba
+        : "";
     const origRef = (payment.transaction_code || "").trim();
     const origDate = (payment.payment_date || "").slice(0, 10);
     const origStatus = payment.status || "EN_PROCESO";
@@ -207,6 +232,7 @@ export const EditPaymentDialog = ({
     if (phone.trim() !== origPhone) return true;
     if (currentAmount !== origAmount) return true;
     if (bank.trim() !== origBank) return true;
+    if ((saeAccount?.id_cuba || "") !== origAccountId) return true;
     if (transactionCode.trim() !== origRef) return true;
     if (paymentDate !== origDate) return true;
     if (status !== origStatus) return true;
@@ -220,6 +246,7 @@ export const EditPaymentDialog = ({
     phone,
     amount,
     bank,
+    saeAccount,
     transactionCode,
     paymentDate,
     status,
@@ -237,6 +264,11 @@ export const EditPaymentDialog = ({
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!payment || !isFormValid || isSubmitting) return;
+
+    if (!saeAccount?.id_cuba) {
+      toast.error("Elige la cuenta SAE que recibe el pago");
+      return;
+    }
 
     if (!currentAgent?.id) {
       toast.error("Debes iniciar sesión como asesor para editar pagos");
@@ -258,6 +290,9 @@ export const EditPaymentDialog = ({
             : null,
         bank: bank.trim() || null,
         transaction_code: transactionCode.trim() || null,
+        sae_account_id: saeAccount?.id_cuba || null,
+        sae_banco: saeAccount?.banco || null,
+        sae_numero_cuenta: saeAccount?.numero_cuenta || null,
         payment_date: paymentDate || undefined,
         status,
         comment: comment.trim() || null,
@@ -630,6 +665,29 @@ export const EditPaymentDialog = ({
                         placeholder="Nombre del banco receptor"
                         className="pl-9 text-sm"
                         disabled={isSubmitting}
+                      />
+                    </div>
+                    <div className="mt-3">
+                      <SaeAccountSelect
+                        id="edit-sae-account"
+                        value={saeAccount?.id_cuba || ""}
+                        receiptBank={bank}
+                        seedLastDigits={
+                          payment?.receipt_metadata &&
+                          typeof payment.receipt_metadata === "object" &&
+                          typeof payment.receipt_metadata.account_last_digits === "string"
+                            ? payment.receipt_metadata.account_last_digits
+                            : ""
+                        }
+                        disabled={isSubmitting}
+                        onChange={(account) => {
+                          setSaeAccount(account);
+                          if (!account) return;
+                          const label =
+                            officialReceptorBank(account.receptor_bank || account.banco) ||
+                            account.banco;
+                          if (label) setBank(label);
+                        }}
                       />
                     </div>
                   </div>

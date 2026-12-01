@@ -141,45 +141,47 @@ export const registerPaymentInSae = async (input: {
   }
 
   let account = input.forcedAccount || null;
-  if (!account && snapshot.id_cuba) {
-    account = {
-      id_cuba: snapshot.id_cuba,
-      banco: String(asRecord(payment.receipt_metadata)?.sae_banco || ""),
-      numero_cuenta: String(asRecord(payment.receipt_metadata)?.sae_numero_cuenta || ""),
-    };
-  }
 
   if (!account) {
     const [local, channelAccounts] = await Promise.all([
       listActiveSaeAccounts(input.supabase, input.organizationId),
       loadSaeChannelAccounts(input.supabase, input.organizationId),
     ]);
-    const resolved = resolveSaeCollectionAccount({
-      receiptBank: String(payment.bank || ""),
-      lastDigits: readAccountLastDigits(payment.receipt_metadata),
-      accounts: local.map((row) => ({
-        id_cuba: row.id_cuba,
-        banco: String(row.banco || ""),
-        numero_cuenta: String(row.numero_cuenta || ""),
-      })),
-      channelAccounts,
-    });
-    if (resolved.account) {
-      account = resolved.account;
+    const catalog = local.map((row) => ({
+      id_cuba: row.id_cuba,
+      banco: String(row.banco || ""),
+      numero_cuenta: String(row.numero_cuenta || ""),
+      receptor_bank: row.receptor_bank,
+    }));
+    const chosen = snapshot.id_cuba
+      ? catalog.find((row) => row.id_cuba === snapshot.id_cuba) || null
+      : null;
+    if (chosen) {
+      account = chosen;
     } else {
-      const message =
-        resolved.reason === "multiple" ? SAE_MULTIPLE_ACCOUNTS_MESSAGE : SAE_NO_ACCOUNT_MESSAGE;
-      return failure(
-        input.supabase,
-        payment,
-        "pendiente_cuenta",
-        "sae_registro_error",
-        message,
-        {
-          sae_id_contrato: contractId,
-          sae_abonado_id: abonadoId,
-        },
-      );
+      const resolved = resolveSaeCollectionAccount({
+        receiptBank: String(payment.bank || ""),
+        lastDigits: readAccountLastDigits(payment.receipt_metadata),
+        accounts: catalog,
+        channelAccounts,
+      });
+      if (resolved.account) {
+        account = resolved.account;
+      } else {
+        const message =
+          resolved.reason === "multiple" ? SAE_MULTIPLE_ACCOUNTS_MESSAGE : SAE_NO_ACCOUNT_MESSAGE;
+        return failure(
+          input.supabase,
+          payment,
+          "pendiente_cuenta",
+          "sae_registro_error",
+          message,
+          {
+            sae_id_contrato: contractId,
+            sae_abonado_id: abonadoId,
+          },
+        );
+      }
     }
   }
 

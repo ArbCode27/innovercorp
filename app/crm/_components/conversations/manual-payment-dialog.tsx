@@ -30,8 +30,9 @@ import { Switch } from "@/components/ui/switch";
 import { CRM_SURFACES } from "../../_lib/crm-theme";
 import type { Agent, Client, Message } from "../../_lib/types";
 import { formatBcvRate, roundMoney } from "@/app/api/crm/_lib/dolarvzla-rate";
-import { normalizeReceptorBank } from "../../_lib/payments";
+import { normalizeReceptorBank, officialReceptorBank } from "../../_lib/payments";
 import { SaeClientPicker, type SaeClientPick } from "../payments/sae-client-picker";
+import { SaeAccountSelect, type SaeAccountOption } from "../payments/sae-account-select";
 
 interface ManualPaymentDialogProps {
   open: boolean;
@@ -85,6 +86,7 @@ export const ManualPaymentDialog = ({
   const [comment, setComment] = useState<string>("");
   const [approveInCrm, setApproveInCrm] = useState<boolean>(true);
   const [notifyClient, setNotifyClient] = useState<boolean>(true);
+  const [saeAccount, setSaeAccount] = useState<SaeAccountOption | null>(null);
   const [saeClient, setSaeClient] = useState<SaeClientPick | null>(() =>
     client?.sae_abonado_id
       ? {
@@ -226,6 +228,11 @@ export const ManualPaymentDialog = ({
       return;
     }
 
+    if (!saeAccount?.id_cuba) {
+      toast.error("Elige la cuenta SAE que recibe el pago");
+      return;
+    }
+
     if (!paymentDate.trim()) {
       toast.error("Indica la fecha del pago");
       return;
@@ -283,6 +290,9 @@ export const ManualPaymentDialog = ({
           bcvRate: bcvRate > 0 ? bcvRate : null,
           bank: bank.trim(),
           transactionCode: cleanRef,
+          saeAccountId: saeAccount.id_cuba,
+          saeAccountBank: saeAccount.banco,
+          saeAccountNumber: saeAccount.numero_cuenta,
           paymentDate: paymentDate.trim(),
           comment: comment.trim() || null,
           approveInCrm,
@@ -513,6 +523,18 @@ export const ManualPaymentDialog = ({
                   onChange={(e) => setBank(e.target.value)}
                   className="mt-1"
                   required
+                />
+                <SaeAccountSelect
+                  id="manual-sae-account"
+                  value={saeAccount?.id_cuba || ""}
+                  receiptBank={bank}
+                  onChange={(account) => {
+                    setSaeAccount(account);
+                    if (!account) return;
+                    const label =
+                      officialReceptorBank(account.receptor_bank || account.banco) || account.banco;
+                    if (label) setBank(label);
+                  }}
                 />
               </div>
 

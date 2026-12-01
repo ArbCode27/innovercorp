@@ -1,3 +1,5 @@
+import { officialReceptorBank } from "@/app/crm/_lib/payments";
+
 export const SAE_DEFAULT_BASE_URL = "https://apiservice.saeplus.com";
 
 export type SaeCredentials = {
@@ -448,6 +450,19 @@ export type SaeAccountCandidate = {
   id_cuba: string;
   banco: string;
   numero_cuenta: string;
+  receptor_bank?: string | null;
+};
+
+export const saeAccountMatchesReceiptBank = (
+  receiptBank: string,
+  account: { banco: string; receptor_bank?: string | null },
+) => {
+  const receiptLabel = officialReceptorBank(receiptBank);
+  const accountLabel = officialReceptorBank(account.receptor_bank || account.banco);
+  if (receiptLabel && accountLabel && receiptLabel === accountLabel) return true;
+  const receiptKey = saeBankGroupKey(receiptBank);
+  const accountKey = saeBankGroupKey(account.banco || account.receptor_bank || "");
+  return Boolean(receiptKey && accountKey && receiptKey === accountKey);
 };
 
 export const matchSaeAccountsBySuffix = <T extends { numero_cuenta: string }>(
@@ -468,9 +483,10 @@ export const resolveSaeCollectionAccount = (input: {
   const suffix = accountSuffix(input.lastDigits);
   if (suffix) {
     let matches = matchSaeAccountsBySuffix(suffix, input.accounts);
-    const bankKey = saeBankGroupKey(input.receiptBank);
-    if (matches.length > 1 && bankKey) {
-      const narrowed = matches.filter((account) => saeBankGroupKey(account.banco) === bankKey);
+    if (matches.length > 1 && input.receiptBank.trim()) {
+      const narrowed = matches.filter((account) =>
+        saeAccountMatchesReceiptBank(input.receiptBank, account),
+      );
       if (narrowed.length === 1) matches = narrowed;
     }
     if (matches.length === 1) return { account: matches[0], reason: "ok" };
@@ -488,7 +504,9 @@ export const resolveSaeCollectionAccount = (input: {
       : { account: null, reason: "none" };
   }
 
-  const byBank = matchSaeCuentas(input.receiptBank, input.accounts);
+  const byBank = input.accounts.filter((account) =>
+    saeAccountMatchesReceiptBank(input.receiptBank, account),
+  );
   if (byBank.length === 1) return { account: byBank[0], reason: "ok" };
   if (byBank.length > 1) return { account: null, reason: "multiple" };
   return { account: null, reason: "none" };
