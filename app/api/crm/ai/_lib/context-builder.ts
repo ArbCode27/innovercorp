@@ -418,7 +418,7 @@ export const AI_MEDIA_CONTRACT_PROMPT = `Media (imagen/audio/ubicación):
 - Si parece comprobante de pago:
   1) Extrae amount, transaction_code y bank (REGLA ESTRICTA DE BANCO: 'bank' DEBE ser ÚNICAMENTE el BANCO O MÉTODO RECEPTOR / DESTINO de la empresa: Bancamiga, Banplus, Binance, Tarjeta de Débito, Zelle, PayPal. NUNCA uses el banco emisor u origen desde el que pagó el cliente, como Banesco, Mercantil, Provincial, etc. Banco de Venezuela ya no se usa. Si el comprobante o análisis menciona banco origen y banco destino, toma SIEMPRE el canal destino).
   2) Si NO tienes cédula del abonado: PÍDELA. No uses escalate_to_human todavía.
-  3) Con cédula: lookup_wispro_by_cedula. Busca en SAE y asocia el cliente a este chat. Después, si hay comprobante, submit_payment_receipt.
+  3) Con cédula: lookup_wispro_by_cedula. Busca en SAE y asocia el cliente a este chat. Después, si hay comprobante, submit_payment_receipt. Si el comprobante muestra la cuenta destino, incluye account_last_digits.
   4) Tras submit, el sistema hace handoff; confirma según el resultado. NUNCA digas que el pago está aprobado.
 - Si llega ubicación en un caso de soporte: confirma que la recibiste, úsala para la visita y sigue el diagnóstico / escalate_to_human category=support.
 - No digas que no puedes ver imágenes, audios o ubicaciones: en este sistema sí los recibes (como texto enriquecido).`;

@@ -205,11 +205,6 @@ export const ManualPaymentDialog = ({
       return;
     }
 
-    if (registerInWispro && !isClientLinked) {
-      toast.error("El cliente debe estar vinculado a Wispro para registrar en Wispro");
-      return;
-    }
-
     setIsSubmitting(true);
 
     try {
@@ -243,7 +238,7 @@ export const ManualPaymentDialog = ({
 
       toast.success(
         registerInWispro
-          ? `Pago registrado y aplicado en Wispro exitosamente (Ref: ${cleanRef})`
+          ? `Pago aprobado en el CRM (Ref: ${cleanRef})`
           : `Pago guardado en bandeja del CRM para revisión (Ref: ${cleanRef})`,
       );
 
@@ -521,17 +516,16 @@ export const ManualPaymentDialog = ({
                 <div className="flex items-center justify-between">
                   <div className="flex flex-col">
                     <span className="text-xs font-medium text-foreground">
-                      Registrar en Wispro inmediatamente
+                      Aprobar en el CRM
                     </span>
                     <span className="text-[11px] text-muted-foreground">
-                      Aplica el pago a las facturas pendientes del cliente en Wispro.
+                      Guarda el pago como aprobado. El reporte en SAE se envía igual.
                     </span>
                   </div>
                   <Switch
-                    checked={registerInWispro && isClientLinked}
-                    disabled={!isClientLinked}
+                    checked={registerInWispro}
                     onCheckedChange={setRegisterInWispro}
-                    aria-label="Registrar en Wispro inmediatamente"
+                    aria-label="Aprobar en el CRM"
                   />
                 </div>
 
@@ -576,7 +570,7 @@ export const ManualPaymentDialog = ({
               ) : (
                 <>
                   <CheckCircle2 className="size-4" aria-hidden="true" />
-                  {registerInWispro ? "Confirmar y Registrar en Wispro" : "Guardar en Bandeja"}
+                  {registerInWispro ? "Confirmar y aprobar" : "Guardar en bandeja"}
                 </>
               )}
             </Button>

@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { LoadingState } from "../shared/loading-state";
 import { PaymentsBankCards } from "./payments-bank-cards";
 import { PaymentsExportDialog } from "./payments-export-dialog";
+import { readSaePaymentSnapshot, type SaeStage } from "@/lib/sae/contract";
 import { CreatePaymentDialog } from "./create-payment-dialog";
 import { EditPaymentDialog } from "./edit-payment-dialog";
 import {
@@ -86,6 +87,7 @@ export const PaymentsView = ({
   const [dateRange, setDateRange] = useState<PaymentsDateRange>(DEFAULT_DATE_RANGE);
   const [dateType, setDateType] = useState<PaymentDateType>("payment");
   const [status, setStatus] = useState<CrmPaymentStatus | "all">("EN_PROCESO");
+  const [saeStage, setSaeStage] = useState<SaeStage | "all">("registrada");
   const [bank, setBank] = useState("all");
   const [page, setPage] = useState(1);
   const [payments, setPayments] = useState<CrmPayment[]>([]);
@@ -114,11 +116,15 @@ export const PaymentsView = ({
   };
 
   const handleSaePaymentUpdated = (updatedPayment: CrmPayment) => {
+    const stage = readSaePaymentSnapshot(updatedPayment.receipt_metadata).stage;
+    const stays = saeStage === "all" || stage === saeStage;
     setPayments((current) =>
-      current.map((payment) =>
-        payment.id === updatedPayment.id ? { ...payment, ...updatedPayment } : payment,
-      ),
+      current.flatMap((payment) => {
+        if (payment.id !== updatedPayment.id) return [payment];
+        return stays ? [{ ...payment, ...updatedPayment }] : [];
+      }),
     );
+    if (!stays) setTotal((count) => Math.max(0, count - 1));
   };
 
   const handlePaymentUpdated = (updatedPayment: CrmPayment) => {
@@ -151,6 +157,7 @@ export const PaymentsView = ({
           params.set("date_type", dateType);
         }
         if (status !== "all") params.set("status", status);
+        if (saeStage !== "all") params.set("sae_stage", saeStage);
         if (bank !== "all") params.set("bank", bank);
         params.set("limit", String(PAGE_SIZE));
         params.set("offset", String((Math.max(page, 1) - 1) * PAGE_SIZE));
@@ -193,7 +200,7 @@ export const PaymentsView = ({
         setIsRefreshing(false);
       }
     },
-    [bank, dateRange.from, dateRange.to, dateType, debouncedSearch, page, status],
+    [bank, dateRange.from, dateRange.to, dateType, debouncedSearch, page, saeStage, status],
   );
 
   useEffect(() => {
@@ -206,6 +213,7 @@ export const PaymentsView = ({
     setDateRange(DEFAULT_DATE_RANGE());
     setDateType("payment");
     setStatus("EN_PROCESO");
+    setSaeStage("registrada");
     setBank("all");
     setPage(1);
   };
@@ -225,6 +233,11 @@ export const PaymentsView = ({
 
   const handleStatusChange = (value: CrmPaymentStatus | "all") => {
     setStatus(value);
+    setPage(1);
+  };
+
+  const handleSaeStageChange = (value: SaeStage | "all") => {
+    setSaeStage(value);
     setPage(1);
   };
 
@@ -560,12 +573,14 @@ export const PaymentsView = ({
           dateRange={dateRange}
           dateType={dateType}
           status={status}
+          saeStage={saeStage}
           bank={bank}
           banks={banks}
           onSearchChange={setSearchTerm}
           onDateRangeChange={handleDateRangeChange}
           onDateTypeChange={handleDateTypeChange}
           onStatusChange={handleStatusChange}
+          onSaeStageChange={handleSaeStageChange}
           onBankChange={handleBankChange}
           onClearFilters={handleClearFilters}
         />

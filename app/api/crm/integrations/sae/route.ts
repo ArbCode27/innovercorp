@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { importSaeDirectoryPage } from "@/lib/sae/directory";
-import { normalizeSaeBaseUrl, SAE_DEFAULT_BASE_URL } from "@/lib/sae/contract";
+import { normalizeSaeBaseUrl, SAE_ASSIGNABLE_CHANNELS, SAE_DEFAULT_BASE_URL } from "@/lib/sae/contract";
 import { verifySaeCredentials } from "@/lib/sae/http";
 import {
   disconnectSaeIntegration,
@@ -11,12 +11,25 @@ import {
   loadSaeIntegrationRow,
   markSaeIntegrationVerified,
   publicIntegrationFromRow,
+  saveSaeChannelAccounts,
   saveSaeIntegration,
   syncSaeAccounts,
 } from "@/lib/sae/store";
 import { requireCrmSession } from "../../_lib/crm-session";
 
 export const dynamic = "force-dynamic";
+
+const channelAccountSchema = z.string().trim().max(80).nullable().optional();
+
+const channelAccountsSchema = z.object({
+  agent_id: z.coerce.number().int().positive().optional(),
+  channel_accounts: z.object({
+    Binance: channelAccountSchema,
+    "Tarjeta de Débito": channelAccountSchema,
+    Zelle: channelAccountSchema,
+    PayPal: channelAccountSchema,
+  }),
+});
 
 const connectSchema = z.object({
   agent_id: z.coerce.number().int().positive().optional(),
@@ -81,6 +94,20 @@ export const POST = async (request: NextRequest) => {
       { error: loaded.secretError || "SAE no está conectado" },
       { status: 400 },
     );
+  }
+
+  const action =
+    body && typeof body === "object" && "action" in body ? String(body.action || "") : "";
+  if (action === "sync_accounts") {
+    const saeAccounts = await syncSaeAccounts(
+      session.supabase,
+      session.organizationId,
+      loaded.credentials,
+    );
+    return NextResponse.json({
+      integration: publicIntegrationFromRow(loaded.row),
+      sae_accounts: saeAccounts,
+    });
   }
 
   const verified = await verifySaeCredentials(loaded.credentials);
@@ -167,6 +194,43 @@ export const PUT = async (request: NextRequest) => {
     integration,
     sae_accounts: saeAccounts,
   });
+};
+
+export const PATCH = async (request: NextRequest) => {
+  const body = await request.json().catch(() => null);
+  const parsed = channelAccountsSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: parsed.error.issues[0]?.message || "Datos inválidos" },
+      { status: 400 },
+    );
+  }
+
+  const session = await requireCrmSession(request, {
+    body,
+    admin: true,
+    adminMessage: "Solo un administrador puede asignar las cuentas",
+  });
+  if ("error" in session) return session.error;
+
+  const accounts = await listActiveSaeAccounts(session.supabase, session.organizationId);
+  const known = new Set(accounts.map((account) => account.id_cuba));
+  for (const channel of SAE_ASSIGNABLE_CHANNELS) {
+    const id = parsed.data.channel_accounts[channel];
+    if (id && !known.has(id)) {
+      return NextResponse.json(
+        { error: `La cuenta de ${channel} no está en el catálogo importado` },
+        { status: 400 },
+      );
+    }
+  }
+
+  const integration = await saveSaeChannelAccounts(
+    session.supabase,
+    session.organizationId,
+    parsed.data.channel_accounts,
+  );
+  return NextResponse.json({ integration, sae_accounts: accounts });
 };
 
 export const DELETE = async (request: NextRequest) => {

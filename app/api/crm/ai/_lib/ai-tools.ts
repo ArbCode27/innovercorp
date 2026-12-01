@@ -88,6 +88,7 @@ export const submitPaymentReceiptArgsSchema = z.object({
   amount: optionalAmountSchema,
   transaction_code: optionalTransactionCodeSchema,
   bank: z.string().trim().min(2).max(80).optional().nullable(),
+  account_last_digits: z.string().trim().max(30).optional().nullable(),
   wispro_id: z.string().trim().min(1).optional().nullable(),
   cedula: z
     .string()
@@ -219,6 +220,11 @@ export const AI_TOOL_DECLARATIONS = [
           type: "string",
           description:
             "Método o banco RECEPTOR del comprobante (la cuenta o plataforma de la empresa donde se recibió el dinero: Bancamiga, Banplus, Binance, Tarjeta de Débito, Zelle, PayPal). NUNCA pases el banco emisor u origen desde donde pagó el cliente (como Banesco, Mercantil, Provincial, etc.). Banco de Venezuela ya no se utiliza.",
+        },
+        account_last_digits: {
+          type: "string",
+          description:
+            "Últimos 4 dígitos de la cuenta destino de la empresa, si el comprobante los muestra. No uses la cuenta origen del cliente.",
         },
         wispro_id: {
           type: "string",
@@ -390,7 +396,7 @@ export const AI_TOOLS_CONTRACT_PROMPT = `Herramientas disponibles (obligatorio r
 1) lookup_wispro_by_cedula — busca en SAE con cedula (solo dígitos). Asocia el cliente existente a este chat. Lo crea solo si no existe. Si el documento es de un técnico, usa list_my_pending_tickets.
 2) get_bcv_rate — solo si preguntan la tasa BCV del día sin consultar saldo (fuente rates.dolarvzla.com/bcv).
 3) link_wispro_client — no la uses. Wispro ya no está conectado.
-4) submit_payment_receipt — registrar comprobante cuando haya cédula, monto, banco y referencia. Tras éxito/error: etiqueta "Verificar pago" + handoff. Confirma solo el registro del comprobante.
+4) submit_payment_receipt — registrar comprobante cuando haya cédula, monto, banco y referencia. Si el comprobante muestra la cuenta destino, pasa account_last_digits (últimos 4). Tras éxito/error: etiqueta "Verificar pago" + handoff. Confirma solo el registro del comprobante.
 5) escalate_to_human — category=support al cerrar diagnóstico; category=general si pide humano. NO al solo recibir comprobante.
 6) get_client_ticket — ticket abierto de ESTE cliente (número, estado, ventana). Si el remitente es técnico, NO la uses.
 7) list_my_pending_tickets — SOLO técnicos identificados. Envía un listado de texto (nombre, título, ubicación). SIN fotos ni ficha. Si delivered=true, no escribas nada más.

@@ -14,6 +14,7 @@ import {
   pickSaePerson,
   readAbonado,
   readSaePaymentSnapshot,
+  resolveSaeCollectionAccount,
   saeContractStatus,
   shouldSkipSaeRegister,
   validateSaeSearchInput,
@@ -228,10 +229,65 @@ describe("pagos SAE", () => {
     expect(snapshot.error).toBe("rechazado");
   });
 
-  it("no reintenta pendiente ni un pago ya reportado", () => {
-    expect(shouldSkipSaeRegister({ sae_stage: "pendiente_contrato" }, false)).toBe(true);
+  it("reintenta pendiente y no reintenta un rechazo ni un pago ya reportado", () => {
+    expect(shouldSkipSaeRegister({ sae_stage: "pendiente_contrato" }, false)).toBe(false);
+    expect(shouldSkipSaeRegister({ sae_stage: "pendiente_cuenta" }, false)).toBe(false);
+    expect(shouldSkipSaeRegister({ sae_stage: "error" }, false)).toBe(true);
     expect(shouldSkipSaeRegister({ sae_stage: "error" }, true)).toBe(false);
     expect(shouldSkipSaeRegister({ sae_registro_at: "2026-11-30T00:00:00Z" }, true)).toBe(true);
+  });
+
+  it("elige la cuenta por los últimos dígitos, el banco único o el canal asignado", () => {
+    const accounts = [
+      { id_cuba: "1", banco: "Bancamiga", numero_cuenta: "0172012345671234" },
+      { id_cuba: "2", banco: "Bancamiga", numero_cuenta: "0172012345675678" },
+      { id_cuba: "3", banco: "Banplus", numero_cuenta: "0174011111119999" },
+    ];
+
+    expect(
+      resolveSaeCollectionAccount({
+        receiptBank: "Bancamiga",
+        lastDigits: "5678",
+        accounts,
+        channelAccounts: {},
+      }).account?.id_cuba,
+    ).toBe("2");
+
+    expect(
+      resolveSaeCollectionAccount({
+        receiptBank: "Banplus",
+        lastDigits: "",
+        accounts,
+        channelAccounts: {},
+      }).account?.id_cuba,
+    ).toBe("3");
+
+    expect(
+      resolveSaeCollectionAccount({
+        receiptBank: "Bancamiga",
+        lastDigits: "",
+        accounts,
+        channelAccounts: {},
+      }).reason,
+    ).toBe("multiple");
+
+    expect(
+      resolveSaeCollectionAccount({
+        receiptBank: "Zelle",
+        lastDigits: "",
+        accounts,
+        channelAccounts: { Zelle: "1" },
+      }).account?.id_cuba,
+    ).toBe("1");
+
+    expect(
+      resolveSaeCollectionAccount({
+        receiptBank: "Zelle",
+        lastDigits: "",
+        accounts,
+        channelAccounts: {},
+      }).reason,
+    ).toBe("none");
   });
 });
 

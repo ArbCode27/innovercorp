@@ -6,6 +6,7 @@ import {
   type CrmPaymentBankStat,
 } from "@/app/crm/_lib/payments";
 import { roundMoney } from "@/app/crm/_lib/payment-amount-compare";
+import { SAE_STAGES, type SaeStage } from "@/lib/sae/contract";
 
 export const CRM_PAYMENT_STATUSES = [
   "RECIBIDO",
@@ -132,6 +133,7 @@ export type ListCrmPaymentsFilters = {
   to?: string | null;
   dateType?: "payment" | "approval" | "updated_at_fallback" | null;
   status?: CrmPaymentStatus | "all" | null;
+  saeStage?: SaeStage | "all" | null;
   bank?: string | null;
   q?: string | null;
   limit?: number;
@@ -421,7 +423,9 @@ export const applyCrmPaymentExtraction = async (
         throw new Error(error.message);
       }
 
-      return { ok: true, payment: data, duplicate: false };
+      if (!data) return { ok: true, payment: null, duplicate: false };
+      const registered = await registerReadyPaymentInSae(supabase, data);
+      return { ok: true, payment: registered, duplicate: false };
     }
 
     return insertCrmPayment(supabase, {
@@ -503,17 +507,7 @@ const insertCrmPayment = async (
       status: data.status,
       conversationId: data.conversation_id,
     });
-    let saved = data;
-    try {
-      const { maybeAutoRegisterSaePayment } = await import("@/lib/sae/auto-register");
-      const next = await maybeAutoRegisterSaePayment(supabase, data);
-      if (next) saved = next;
-    } catch (saeError) {
-      console.error(
-        `${LOG_PREFIX} sae_auto_register_failed`,
-        saeError instanceof Error ? saeError.message : saeError,
-      );
-    }
+    const saved = await registerReadyPaymentInSae(supabase, data);
     return { ok: true, payment: saved, duplicate: false };
   }
 
@@ -545,6 +539,8 @@ export const applyListFilters = <T>(
     lte: (column: string, value: string) => typeof next;
     eq: (column: string, value: string) => typeof next;
     or: (filters: string) => typeof next;
+    not: (column: string, operator: string, value: null) => typeof next;
+    filter: (column: string, operator: string, value: string | null) => typeof next;
   };
 
   const search = filters.q ? sanitizeSearch(filters.q) : "";
@@ -589,6 +585,8 @@ export const applyListFilters = <T>(
     next = next.eq("bank", filters.bank.trim());
   }
 
+  next = applySaeStageFilter(next, filters.saeStage);
+
   if (search) {
     const digits = search.replace(/\D/g, "");
     if (digits && digits !== search && digits.length >= 4) {
@@ -603,6 +601,51 @@ export const applyListFilters = <T>(
   }
 
   return next as T;
+};
+
+const registerReadyPaymentInSae = async (
+  supabase: SupabaseClient,
+  payment: CrmPayment,
+) => {
+  const ready = Boolean(
+    payment.amount && payment.cedula && payment.bank && payment.transaction_code,
+  );
+  if (!ready) return payment;
+
+  try {
+    const { maybeAutoRegisterSaePayment } = await import("@/lib/sae/auto-register");
+    return (await maybeAutoRegisterSaePayment(supabase, payment)) || payment;
+  } catch (saeError) {
+    console.error(
+      `${LOG_PREFIX} sae_auto_register_failed`,
+      saeError instanceof Error ? saeError.message : saeError,
+    );
+    return payment;
+  }
+};
+
+const applySaeStageFilter = <
+  T extends {
+    not: (column: string, operator: string, value: null) => T;
+    filter: (column: string, operator: string, value: string | null) => T;
+  },
+>(
+  query: T,
+  stage: SaeStage | "all" | null | undefined,
+) => {
+  if (!stage || stage === "all" || !SAE_STAGES.includes(stage)) return query;
+  if (stage === "conciliada") {
+    return query.not("receipt_metadata->>sae_conciliado_at", "is", null);
+  }
+  if (stage === "registrada") {
+    return query
+      .not("receipt_metadata->>sae_registro_at", "is", null)
+      .filter("receipt_metadata->>sae_conciliado_at", "is", null);
+  }
+  return query
+    .filter("receipt_metadata->>sae_registro_at", "is", null)
+    .filter("receipt_metadata->>sae_conciliado_at", "is", null)
+    .filter("receipt_metadata->>sae_stage", "eq", stage);
 };
 
 const emptyStatusCounts = (): CrmPaymentStatusCounts => ({

@@ -38,11 +38,7 @@ export const maybeAutoRegisterSaePayment = async (
 ) => {
   try {
     if (!payment?.id) return payment;
-    if (
-      payment.status === "APROBADO" ||
-      payment.status === "RECHAZADO" ||
-      payment.status === "DUPLICADO"
-    ) {
+    if (payment.status === "RECHAZADO" || payment.status === "DUPLICADO") {
       return payment;
     }
 

@@ -17,6 +17,7 @@ import {
   patchPaymentReceiptMetadata,
 } from "@/app/api/crm/_lib/payment-review-ownership";
 import { buildPaymentSuccessMessage } from "@/app/crm/_lib/payment-success-message";
+import { SAE_STAGES } from "@/lib/sae/contract";
 
 type PaymentWithLatestInvoice = Awaited<
   ReturnType<typeof listCrmPayments>
@@ -346,6 +347,7 @@ const listQuerySchema = z.object({
     z.enum(CRM_PAYMENT_STATUSES).optional(),
   ),
   bank: optionalText,
+  sae_stage: z.preprocess(emptyToUndefined, z.enum(SAE_STAGES).optional()),
   q: optionalText,
   limit: z.coerce.number().int().min(1).max(2000).optional(),
   offset: z.coerce.number().int().min(0).optional(),
@@ -405,6 +407,7 @@ export async function GET(req: NextRequest) {
     const result = await listCrmPayments(supabase, {
       ...listFilters,
       dateType: listFilters.date_type ?? "payment",
+      saeStage: listFilters.sae_stage ?? null,
     });
     const payments = await enrichPaymentsWithLatestInvoiceDate(result.payments);
     const durationMs = Date.now() - startedAt;

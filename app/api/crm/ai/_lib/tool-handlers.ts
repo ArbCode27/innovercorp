@@ -112,6 +112,7 @@ type PendingReceipt = {
   amount: string | null;
   transaction_code: string | null;
   bank: string | null;
+  account_last_digits?: string | null;
   comment?: string | null;
 };
 
@@ -254,11 +255,15 @@ const readPendingReceipt = (
     ? String(record.transaction_code).trim()
     : null;
   const bank = record.bank ? String(record.bank).trim() : null;
+  const accountLastDigits = record.account_last_digits
+    ? String(record.account_last_digits).replace(/\D/g, "").slice(-4)
+    : null;
   if (!amount && !transactionCode && !bank) return null;
   return {
     amount,
     transaction_code: transactionCode,
     bank,
+    account_last_digits: accountLastDigits || null,
     comment:
       typeof record.comment === "string" ? record.comment : null,
   };
@@ -745,6 +750,10 @@ const handleSubmitPaymentReceipt = async (
     parsed.data.transaction_code ?? pending?.transaction_code ?? null;
   const rawBank = (parsed.data.bank || pending?.bank || "").trim() || null;
   const bank = normalizeReceptorBank(rawBank) || rawBank;
+  const accountLastDigits =
+    String(parsed.data.account_last_digits || pending?.account_last_digits || "")
+      .replace(/\D/g, "")
+      .slice(-4) || null;
   const comment = parsed.data.comment ?? pending?.comment ?? null;
 
   if (existingMetadata.payment_submitted === true) {
@@ -805,6 +814,7 @@ const handleSubmitPaymentReceipt = async (
       amount,
       transaction_code: transactionCode,
       bank,
+      account_last_digits: accountLastDigits,
       comment,
     });
     return {
@@ -825,6 +835,7 @@ const handleSubmitPaymentReceipt = async (
     amount,
     transaction_code: transactionCode,
     bank,
+    account_last_digits: accountLastDigits,
     comment,
   });
 
@@ -978,6 +989,7 @@ const handleSubmitPaymentReceipt = async (
       amount_usd: amountUsd,
       bcv_rate: bcvRate,
       bcv_as_of: bcvAsOf,
+      account_last_digits: accountLastDigits,
     },
   });
 

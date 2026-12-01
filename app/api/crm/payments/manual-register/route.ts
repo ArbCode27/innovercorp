@@ -356,15 +356,20 @@ export async function POST(req: NextRequest) {
       }
       paymentId = newPayment.id;
       savedPaymentRecord = newPayment;
-      if (paymentStatus !== "APROBADO") {
-        try {
-          await maybeAutoRegisterSaePayment(supabase, newPayment as CrmPayment);
-        } catch (saeError) {
-          console.error(
-            "[MANUAL_REGISTER] sae_auto_register_failed",
-            saeError instanceof Error ? saeError.message : saeError,
-          );
-        }
+    }
+
+    if (savedPaymentRecord) {
+      try {
+        const registered = await maybeAutoRegisterSaePayment(
+          supabase,
+          savedPaymentRecord as CrmPayment,
+        );
+        if (registered) savedPaymentRecord = registered;
+      } catch (saeError) {
+        console.error(
+          "[MANUAL_REGISTER] sae_auto_register_failed",
+          saeError instanceof Error ? saeError.message : saeError,
+        );
       }
     }
 

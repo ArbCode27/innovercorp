@@ -5,12 +5,15 @@ import {
   asRecord,
   buildSaePaymentBody,
   digitsOnly,
-  matchSaeCuentas,
+  keepAbonadoForFranchise,
   paymentAmountForSae,
   paymentDateForSae,
   pickSaeContract,
   readAbonado,
+  readAccountLastDigits,
   readSaePaymentSnapshot,
+  resolveSaeCollectionAccount,
+  SAE_IMPORT_FRANCHISE,
   SAE_ACCOUNT_NOT_IN_CATALOG_MESSAGE,
   SAE_BLOCKED_PAYMENT_MESSAGE,
   SAE_MULTIPLE_ACCOUNTS_MESSAGE,
@@ -22,7 +25,7 @@ import {
   type SaeStage,
 } from "./contract";
 import { fetchSaeBankAccounts, postSaePayment, searchSaeAbonados, type SaeCredentials } from "./http";
-import { listActiveSaeAccounts, readStoredResult } from "./store";
+import { listActiveSaeAccounts, loadSaeChannelAccounts, readStoredResult } from "./store";
 
 type SaePaymentResult = {
   ok: boolean;
@@ -118,9 +121,15 @@ export const registerPaymentInSae = async (input: {
   if (!contractId) {
     const search = await searchSaeAbonados(input.credentials, {
       cedula,
+      franquiciaNombre: SAE_IMPORT_FRANCHISE,
       limit: 20,
     });
-    const picked = pickSaeContract(search.data.map(readAbonado), cedula);
+    const picked = pickSaeContract(
+      search.data
+        .map(readAbonado)
+        .filter((item) => keepAbonadoForFranchise(item.franquiciaNombre, SAE_IMPORT_FRANCHISE)),
+      cedula,
+    );
     if (!picked.contract || !picked.contractId) {
       const message =
         picked.reason === "multiple"
@@ -142,20 +151,25 @@ export const registerPaymentInSae = async (input: {
   }
 
   if (!account) {
-    const local = await listActiveSaeAccounts(input.supabase, input.organizationId);
-    const matches = matchSaeCuentas(payment.bank || "", local.map((row) => ({
-      ...row,
-      banco: String(row.banco || ""),
-      numero_cuenta: String(row.numero_cuenta || ""),
-    })));
-    if (matches.length === 1) {
-      account = {
-        id_cuba: matches[0].id_cuba,
-        banco: String(matches[0].banco || ""),
-        numero_cuenta: String(matches[0].numero_cuenta || ""),
-      };
+    const [local, channelAccounts] = await Promise.all([
+      listActiveSaeAccounts(input.supabase, input.organizationId),
+      loadSaeChannelAccounts(input.supabase, input.organizationId),
+    ]);
+    const resolved = resolveSaeCollectionAccount({
+      receiptBank: String(payment.bank || ""),
+      lastDigits: readAccountLastDigits(payment.receipt_metadata),
+      accounts: local.map((row) => ({
+        id_cuba: row.id_cuba,
+        banco: String(row.banco || ""),
+        numero_cuenta: String(row.numero_cuenta || ""),
+      })),
+      channelAccounts,
+    });
+    if (resolved.account) {
+      account = resolved.account;
     } else {
-      const message = matches.length > 1 ? SAE_MULTIPLE_ACCOUNTS_MESSAGE : SAE_NO_ACCOUNT_MESSAGE;
+      const message =
+        resolved.reason === "multiple" ? SAE_MULTIPLE_ACCOUNTS_MESSAGE : SAE_NO_ACCOUNT_MESSAGE;
       return failure(
         input.supabase,
         payment,

@@ -36,6 +36,15 @@ export const SAE_MULTIPLE_ACCOUNTS_MESSAGE =
 export const SAE_NO_ACCOUNT_MESSAGE =
   "Ninguna cuenta coincide con el banco del comprobante. Elige la cuenta al conciliar.";
 
+export const SAE_ASSIGNABLE_CHANNELS = [
+  "Binance",
+  "Tarjeta de Débito",
+  "Zelle",
+  "PayPal",
+] as const;
+
+export type SaeAssignableChannel = (typeof SAE_ASSIGNABLE_CHANNELS)[number];
+
 export const SAE_ACCOUNT_NOT_IN_CATALOG_MESSAGE =
   "La cuenta elegida no está en el catálogo";
 
@@ -156,6 +165,7 @@ export const readSaePublicConfig = (config: unknown) => {
   return {
     base_url: baseUrl,
     test_contract_id: textOrNull(row.test_contract_id),
+    channel_accounts: readChannelAccounts(row),
   };
 };
 
@@ -400,11 +410,88 @@ export const shouldSkipSaeRegister = (metadata: unknown, force: boolean) => {
   const snapshot = readSaePaymentSnapshot(metadata);
   if (snapshot.conciliado_at || snapshot.registro_at) return true;
   if (force) return false;
+  return snapshot.stage === "error";
+};
+
+export const accountSuffix = (value: unknown) => {
+  const digits = digitsOnly(value);
+  if (digits.length < 4) return "";
+  return digits.slice(-4);
+};
+
+export const readAccountLastDigits = (metadata: unknown) => {
+  const meta = asRecord(metadata) || {};
+  return accountSuffix(meta.account_last_digits ?? meta.destination_account ?? "");
+};
+
+const isAssignableChannel = (bank: string): SaeAssignableChannel | null => {
+  const trimmed = bank.trim();
+  if (!trimmed) return null;
   return (
-    snapshot.stage === "pendiente_contrato" ||
-    snapshot.stage === "pendiente_cuenta" ||
-    snapshot.stage === "error"
+    SAE_ASSIGNABLE_CHANNELS.find(
+      (channel) => channel.localeCompare(trimmed, "es", { sensitivity: "base" }) === 0,
+    ) || null
   );
+};
+
+export const readChannelAccounts = (config: unknown) => {
+  const row = asRecord(asRecord(config)?.channel_accounts) || {};
+  const accounts: Partial<Record<SaeAssignableChannel, string>> = {};
+  for (const channel of SAE_ASSIGNABLE_CHANNELS) {
+    const id = textOrNull(row[channel]);
+    if (id) accounts[channel] = id;
+  }
+  return accounts;
+};
+
+export type SaeAccountCandidate = {
+  id_cuba: string;
+  banco: string;
+  numero_cuenta: string;
+};
+
+export const matchSaeAccountsBySuffix = <T extends { numero_cuenta: string }>(
+  suffix: string,
+  accounts: T[],
+) => {
+  const needle = accountSuffix(suffix);
+  if (!needle) return [];
+  return accounts.filter((account) => digitsOnly(account.numero_cuenta).endsWith(needle));
+};
+
+export const resolveSaeCollectionAccount = (input: {
+  receiptBank: string;
+  lastDigits: string;
+  accounts: SaeAccountCandidate[];
+  channelAccounts: Partial<Record<SaeAssignableChannel, string>>;
+}): { account: SaeAccountCandidate | null; reason: "ok" | "none" | "multiple" } => {
+  const suffix = accountSuffix(input.lastDigits);
+  if (suffix) {
+    let matches = matchSaeAccountsBySuffix(suffix, input.accounts);
+    const bankKey = saeBankGroupKey(input.receiptBank);
+    if (matches.length > 1 && bankKey) {
+      const narrowed = matches.filter((account) => saeBankGroupKey(account.banco) === bankKey);
+      if (narrowed.length === 1) matches = narrowed;
+    }
+    if (matches.length === 1) return { account: matches[0], reason: "ok" };
+    if (matches.length > 1) return { account: null, reason: "multiple" };
+  }
+
+  const channel = isAssignableChannel(input.receiptBank);
+  if (channel) {
+    const mappedId = input.channelAccounts[channel];
+    const mapped = mappedId
+      ? input.accounts.find((account) => account.id_cuba === mappedId) || null
+      : null;
+    return mapped
+      ? { account: mapped, reason: "ok" }
+      : { account: null, reason: "none" };
+  }
+
+  const byBank = matchSaeCuentas(input.receiptBank, input.accounts);
+  if (byBank.length === 1) return { account: byBank[0], reason: "ok" };
+  if (byBank.length > 1) return { account: null, reason: "multiple" };
+  return { account: null, reason: "none" };
 };
 
 export const saeContractStatus = (

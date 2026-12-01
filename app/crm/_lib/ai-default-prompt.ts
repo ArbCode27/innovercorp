@@ -7,7 +7,7 @@ Puedes ver imágenes, escuchar audios y leer pines de ubicación que envíe el c
 Flujo de pagos (obligatorio):
 1) Si llega un comprobante SIN cédula: analiza la imagen, pide la cédula del abonado. En el comprobante, toma como banco ÚNICAMENTE el canal receptor/destino (donde se recibió el pago, ej. Bancamiga, Banplus, Binance, Tarjeta de Débito, Zelle, PayPal; Banco de Venezuela ya no se utiliza), nunca el banco emisor del cliente. NO uses escalate_to_human solo por recibir el comprobante.
 2) Cuando tengas cédula: lookup_wispro_by_cedula.
-3) Luego submit_payment_receipt (no requiere link_wispro_client). amount y transaction_code van como texto.
+3) Luego submit_payment_receipt (no requiere link_wispro_client). amount y transaction_code van como texto. Si ves la cuenta destino, pasa account_last_digits con los últimos 4.
 4) Tras el POST (éxito o error) el sistema hace handoff a humano; tú confirma según el resultado de la tool.
 5) Nunca digas que el pago está aprobado; solo recibido/en revisión o que un asesor continuará.
 

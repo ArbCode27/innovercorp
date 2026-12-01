@@ -10,7 +10,10 @@ import {
 import {
   asRecord,
   parseSaeSecret,
+  readChannelAccounts,
   readSaePublicConfig,
+  SAE_ASSIGNABLE_CHANNELS,
+  type SaeAssignableChannel,
   SAE_DEFAULT_BASE_URL,
   type SaeBankAccount,
 } from "./contract";
@@ -33,7 +36,11 @@ export type SaePublicIntegration = {
   organization_id: string;
   provider: "sae";
   status: string;
-  config: { base_url: string; test_contract_id: string | null };
+  config: {
+    base_url: string;
+    test_contract_id: string | null;
+    channel_accounts: Partial<Record<SaeAssignableChannel, string>>;
+  };
   has_credentials: boolean;
   last_verified_at: string | null;
   last_error: string | null;
@@ -126,6 +133,7 @@ export const saveSaeIntegration = async (
   },
 ) => {
   const now = new Date().toISOString();
+  const existing = await loadSaeIntegrationRow(supabase, input.organizationId);
   const payload = {
     organization_id: input.organizationId,
     provider: "sae",
@@ -133,6 +141,7 @@ export const saveSaeIntegration = async (
     config: {
       base_url: input.baseUrl,
       test_contract_id: input.testContractId,
+      channel_accounts: readChannelAccounts(existing?.config),
     },
     encrypted_secret: encryptIntegrationSecret(
       JSON.stringify({
@@ -266,6 +275,46 @@ export const syncSaeAccounts = async (
   }
 
   return { count: rows.length, error: null as string | null };
+};
+
+export const loadSaeChannelAccounts = async (
+  supabase: SupabaseClient,
+  organizationId: string,
+) => {
+  const row = await loadSaeIntegrationRow(supabase, organizationId);
+  return readChannelAccounts(row?.config);
+};
+
+export const saveSaeChannelAccounts = async (
+  supabase: SupabaseClient,
+  organizationId: string,
+  channelAccounts: Partial<Record<SaeAssignableChannel, string | null>>,
+) => {
+  const row = await loadSaeIntegrationRow(supabase, organizationId);
+  if (!row) throw new Error("SAE no está conectado");
+
+  const nextAccounts: Partial<Record<SaeAssignableChannel, string>> = {};
+  for (const channel of SAE_ASSIGNABLE_CHANNELS) {
+    const id = String(channelAccounts[channel] || "").trim();
+    if (id) nextAccounts[channel] = id;
+  }
+
+  const config = {
+    ...(asRecord(row.config) || {}),
+    channel_accounts: nextAccounts,
+  };
+  const { data, error } = await supabase
+    .from("organization_integrations")
+    .update({ config, updated_at: new Date().toISOString() })
+    .eq("organization_id", organizationId)
+    .eq("provider", "sae")
+    .select(
+      "id, organization_id, provider, status, config, encrypted_secret, last_verified_at, last_error, configured_by",
+    )
+    .maybeSingle<SaeIntegrationRow>();
+
+  if (error) throw new Error(error.message);
+  return toPublicIntegration(data);
 };
 
 export const listActiveSaeAccounts = async (

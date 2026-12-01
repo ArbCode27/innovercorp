@@ -39,6 +39,7 @@ import {
 } from "../../_lib/payments";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { SAE_STAGES, SAE_STAGE_LABELS, type SaeStage } from "@/lib/sae/contract";
 
 export type { PaymentDateType };
 
@@ -52,12 +53,14 @@ interface PaymentsFiltersProps {
   dateRange: PaymentsDateRange;
   dateType: PaymentDateType;
   status: CrmPaymentStatus | "all";
+  saeStage: SaeStage | "all";
   bank: string;
   banks: string[];
   onSearchChange: (value: string) => void;
   onDateRangeChange: (value: PaymentsDateRange) => void;
   onDateTypeChange: (value: PaymentDateType) => void;
   onStatusChange: (value: CrmPaymentStatus | "all") => void;
+  onSaeStageChange: (value: SaeStage | "all") => void;
   onBankChange: (value: string) => void;
   onClearFilters: () => void;
 }
@@ -97,12 +100,14 @@ export const PaymentsFilters = ({
   dateRange,
   dateType,
   status,
+  saeStage,
   bank,
   banks,
   onSearchChange,
   onDateRangeChange,
   onDateTypeChange,
   onStatusChange,
+  onSaeStageChange,
   onBankChange,
   onClearFilters,
 }: PaymentsFiltersProps) => {
@@ -125,6 +130,7 @@ export const PaymentsFilters = ({
       dateRange.to ||
       dateType !== "payment" ||
       status !== "EN_PROCESO" ||
+      saeStage !== "registrada" ||
       bank !== "all",
   );
 
@@ -192,7 +198,7 @@ export const PaymentsFilters = ({
 
   return (
     <div className={`rounded-2xl p-4 ${CRM_SURFACES.elevated}`}>
-      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
+      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-6">
         <div className="xl:col-span-2">
           <label htmlFor="crm-payments-search" className="sr-only">
             Buscar por cédula o nombre
@@ -419,6 +425,26 @@ export const PaymentsFilters = ({
             {CRM_PAYMENT_STATUSES.map((item) => (
               <SelectItem key={item} value={item} className="cursor-pointer">
                 {CRM_PAYMENT_STATUS_LABELS[item]}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+
+        <Select
+          value={saeStage}
+          onValueChange={(value) =>
+            onSaeStageChange(value === "all" ? "all" : (value as SaeStage))
+          }>
+          <SelectTrigger className={selectClass} aria-label="Filtrar por etapa SAE">
+            <SelectValue placeholder="Etapa SAE" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all" className="cursor-pointer">
+              Todas las etapas
+            </SelectItem>
+            {SAE_STAGES.map((stage) => (
+              <SelectItem key={stage} value={stage} className="cursor-pointer">
+                {SAE_STAGE_LABELS[stage]}
               </SelectItem>
             ))}
           </SelectContent>

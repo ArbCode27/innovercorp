@@ -6,7 +6,19 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { SAE_DEFAULT_BASE_URL, SAE_IMPORT_FRANCHISE } from "@/lib/sae/contract";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  SAE_ASSIGNABLE_CHANNELS,
+  SAE_DEFAULT_BASE_URL,
+  SAE_IMPORT_FRANCHISE,
+  type SaeAssignableChannel,
+} from "@/lib/sae/contract";
 import { CRM_SURFACES } from "../../_lib/crm-theme";
 import type { Agent } from "../../_lib/types";
 
@@ -20,7 +32,11 @@ type SaeAccount = {
 type SaeIntegration = {
   status: string;
   has_credentials: boolean;
-  config: { base_url: string; test_contract_id: string | null };
+  config: {
+    base_url: string;
+    test_contract_id: string | null;
+    channel_accounts?: Partial<Record<SaeAssignableChannel, string>>;
+  };
   last_verified_at: string | null;
   last_error: string | null;
 };
@@ -40,6 +56,9 @@ export const SaeIntegrationSettingsSection = ({
   const [testContractId, setTestContractId] = useState("");
   const [integration, setIntegration] = useState<SaeIntegration | null>(null);
   const [accounts, setAccounts] = useState<SaeAccount[]>([]);
+  const [channelAccounts, setChannelAccounts] = useState<
+    Partial<Record<SaeAssignableChannel, string>>
+  >({});
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
@@ -60,6 +79,7 @@ export const SaeIntegrationSettingsSection = ({
       if (!response.ok) throw new Error(payload.error || "No se pudo cargar SAE");
       setIntegration(payload.integration || null);
       setAccounts(payload.sae_accounts || []);
+      setChannelAccounts(payload.integration?.config.channel_accounts || {});
       if (payload.integration?.config.base_url) {
         setBaseUrl(payload.integration.config.base_url);
       }
@@ -157,6 +177,57 @@ export const SaeIntegrationSettingsSection = ({
       await load();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "No se pudo desconectar SAE");
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleImportAccounts = async () => {
+    if (!currentAgent || isSaving) return;
+    setIsSaving(true);
+    try {
+      const response = await fetch("/api/crm/integrations/sae", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ agent_id: currentAgent.id, action: "sync_accounts" }),
+      });
+      const payload = (await response.json()) as {
+        error?: string;
+        sae_accounts?: { count: number; error: string | null };
+      };
+      if (!response.ok) throw new Error(payload.error || "No se pudieron importar las cuentas");
+      finishAccountsToast("Cuentas importadas", payload.sae_accounts || {});
+      await load();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "No se pudieron importar las cuentas");
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleSaveChannels = async () => {
+    if (!currentAgent || !isAdmin || isSaving) return;
+    setIsSaving(true);
+    try {
+      const response = await fetch("/api/crm/integrations/sae", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          agent_id: currentAgent.id,
+          channel_accounts: {
+            Binance: channelAccounts.Binance || null,
+            "Tarjeta de Débito": channelAccounts["Tarjeta de Débito"] || null,
+            Zelle: channelAccounts.Zelle || null,
+            PayPal: channelAccounts.PayPal || null,
+          },
+        }),
+      });
+      const payload = (await response.json()) as { error?: string };
+      if (!response.ok) throw new Error(payload.error || "No se pudieron guardar los canales");
+      toast.success("Canales asignados");
+      await load();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "No se pudieron guardar los canales");
     } finally {
       setIsSaving(false);
     }
@@ -324,7 +395,62 @@ export const SaeIntegrationSettingsSection = ({
         <p className={`text-xs ${CRM_SURFACES.textMuted}`}>
           Solo se publican Bancamiga, Banplus, Binance, Tarjeta de Débito, Zelle y PayPal.
         </p>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={!currentAgent || isSaving || !integration?.has_credentials}
+          onClick={() => void handleImportAccounts()}
+          aria-label="Importar cuentas de SAE">
+          {isSaving ? <Loader2 className="mr-2 size-4 animate-spin" /> : null}
+          Importar cuentas
+        </Button>
       </div>
+
+      {integration?.has_credentials ? (
+        <div className="mt-5 space-y-3">
+          <div>
+            <h4 className={`text-sm font-medium ${CRM_SURFACES.textPrimary}`}>
+              Canales sin número de cuenta
+            </h4>
+            <p className={`text-xs ${CRM_SURFACES.textMuted}`}>
+              Zelle, Binance, PayPal y punto de venta se reportan a la cuenta SAE que elijas aquí.
+            </p>
+          </div>
+          <div className="grid gap-3 md:grid-cols-2">
+            {SAE_ASSIGNABLE_CHANNELS.map((channel) => (
+              <div key={channel} className="space-y-1.5">
+                <Label htmlFor={`sae-channel-${channel}`}>{channel}</Label>
+                <Select
+                  value={channelAccounts[channel] || "none"}
+                  onValueChange={(value) =>
+                    setChannelAccounts((current) => ({
+                      ...current,
+                      [channel]: value === "none" ? undefined : value,
+                    }))
+                  }
+                  disabled={!isAdmin || isSaving || !accounts.length}>
+                  <SelectTrigger id={`sae-channel-${channel}`} aria-label={`Cuenta SAE para ${channel}`}>
+                    <SelectValue placeholder="Sin asignar" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">Sin asignar</SelectItem>
+                    {accounts.map((account) => (
+                      <SelectItem key={`${channel}-${account.id_cuba}`} value={account.id_cuba}>
+                        {account.banco || "Banco"} · {account.numero_cuenta || account.id_cuba}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            ))}
+          </div>
+          {isAdmin ? (
+            <Button type="button" variant="secondary" disabled={isSaving} onClick={() => void handleSaveChannels()}>
+              Guardar canales
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
 
       {isAdmin ? (
         <div className="mt-5 space-y-2">

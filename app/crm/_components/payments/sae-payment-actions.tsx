@@ -42,6 +42,13 @@ export const SaePaymentActions = ({
   onUpdated,
 }: SaePaymentActionsProps) => {
   const snapshot = readSaePaymentSnapshot(payment.receipt_metadata);
+  const accountLine = [
+    payment.receipt_metadata?.sae_banco,
+    payment.receipt_metadata?.sae_numero_cuenta,
+  ]
+    .filter((value): value is string => typeof value === "string" && Boolean(value.trim()))
+    .join(" · ");
+  const canReconcileDirect = Boolean(snapshot.registro_at && snapshot.id_cuba);
   const blocked = payment.status === "RECHAZADO" || payment.status === "DUPLICADO";
   const [isWorking, setIsWorking] = useState(false);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
@@ -108,6 +115,27 @@ export const SaePaymentActions = ({
     }
   };
 
+  const handleReconcileDirect = async () => {
+    if (!agentId || !snapshot.id_cuba || isWorking) return;
+    setIsWorking(true);
+    try {
+      const response = await fetch(`/api/crm/payments/${payment.id}/sae`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          agent_id: agentId,
+          action: "conciliar",
+          id_cuba: snapshot.id_cuba,
+        }),
+      });
+      await applyResult(response);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "No se pudo conciliar en SAE");
+    } finally {
+      setIsWorking(false);
+    }
+  };
+
   const handleReconcile = async () => {
     if (!agentId || !accountId || isWorking) return;
     setIsWorking(true);
@@ -135,6 +163,9 @@ export const SaePaymentActions = ({
       <p className={`text-xs font-medium ${CRM_SURFACES.textPrimary}`}>
         {snapshot.label || "Sin etapa"}
       </p>
+      {accountLine ? (
+        <p className={`text-[11px] ${CRM_SURFACES.textMuted}`}>{accountLine}</p>
+      ) : null}
       {snapshot.error ? (
         <p className="line-clamp-2 text-[11px] text-amber-700 dark:text-amber-300" title={snapshot.error}>
           {snapshot.error}
@@ -162,7 +193,9 @@ export const SaePaymentActions = ({
               variant="secondary"
               className="h-7 px-2 text-[11px]"
               disabled={isWorking}
-              onClick={() => void handleOpenReconcile()}
+              onClick={() =>
+                void (canReconcileDirect ? handleReconcileDirect() : handleOpenReconcile())
+              }
               aria-label="Conciliar pago en SAE">
               Conciliar
             </Button>
