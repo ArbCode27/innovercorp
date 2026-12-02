@@ -495,19 +495,21 @@ export const reconcilePaymentInSae = async (input: {
     telefono: null,
   });
 
-  console.info("[SAE] conciliar_request", {
+  console.info("[SAE] conciliar_start", {
     payment_id: payment.id,
-    id_contrato: contractId,
-    id_cuba: account.id_cuba,
-    monto,
-    referencia,
-    fecha,
-    cambio: body.cambio,
+    organization_id: input.organizationId,
     cambio_source: cambioResolved.source,
+    payload: body,
   });
 
   try {
     const payload = await postSaePayment(input.credentials, "conciliados", body);
+    console.info("[SAE] conciliar_ok", {
+      payment_id: payment.id,
+      payload: body,
+      response: payload,
+      stored_result: readStoredResult(payload),
+    });
     const updated = await saveMetadata(input.supabase, payment, {
       sae_stage: "conciliada",
       sae_id_cuba: account.id_cuba,
@@ -525,6 +527,10 @@ export const reconcilePaymentInSae = async (input: {
     const raw =
       error instanceof Error ? error.message : "La facturación rechazó la conciliación";
     const explained = explainSaePaymentError(raw, "conciliados");
+    const saeError =
+      error && typeof error === "object" && "status" in error
+        ? (error as { status?: number; payload?: unknown; rawBody?: string | null })
+        : null;
     const detail: SaePaymentErrorDetail = {
       sae_raw: explained.raw || raw,
       reason_code: explained.code,
@@ -539,10 +545,13 @@ export const reconcilePaymentInSae = async (input: {
     };
     console.warn("[SAE] conciliar_failed", {
       payment_id: payment.id,
-      ...detail.request,
+      payload: body,
       sae_raw: detail.sae_raw,
       reason_code: detail.reason_code,
       message: explained.message,
+      http_status: saeError?.status ?? null,
+      response: saeError?.payload ?? null,
+      response_raw: saeError?.rawBody ? String(saeError.rawBody).slice(0, 2000) : null,
     });
 
     return failure(

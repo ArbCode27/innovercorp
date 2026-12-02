@@ -4,11 +4,20 @@ export type { SaeCredentials };
 
 export class SaeApiError extends Error {
   readonly status: number;
+  readonly payload: unknown;
+  readonly rawBody: string | null;
 
-  constructor(message: string, status: number) {
+  constructor(
+    message: string,
+    status: number,
+    payload: unknown = null,
+    rawBody: string | null = null,
+  ) {
     super(message);
     this.name = "SaeApiError";
     this.status = status;
+    this.payload = payload;
+    this.rawBody = rawBody;
   }
 }
 
@@ -18,6 +27,13 @@ const readPayloadError = (payload: unknown) => {
   return record.error.trim();
 };
 
+const readRejectedInfo = (payload: unknown) => {
+  const record = asRecord(payload);
+  const data = asRecord(record?.data);
+  if (typeof data?.info === "string" && data.info.trim()) return data.info.trim();
+  return readPayloadError(payload);
+};
+
 export const saeRequest = async (
   credentials: SaeCredentials,
   path: string,
@@ -25,11 +41,12 @@ export const saeRequest = async (
 ) => {
   const base = credentials.baseUrl.replace(/\/+$/, "");
   const url = `${base}${path.startsWith("/") ? path : `/${path}`}`;
+  const method = init?.method || "GET";
 
   let response: Response;
   try {
     response = await fetch(url, {
-      method: init?.method || "GET",
+      method,
       headers: {
         Accept: "application/json",
         "Content-Type": "application/json",
@@ -42,7 +59,13 @@ export const saeRequest = async (
     });
   } catch (error) {
     const detail = error instanceof Error ? error.message : "error de red";
-    throw new SaeApiError(detail, 502);
+    console.error("[SAE] http_network_error", {
+      method,
+      path,
+      message: detail,
+      request_body: init?.body ?? null,
+    });
+    throw new SaeApiError(detail, 502, null, null);
   }
 
   const raw = await response.text();
@@ -56,11 +79,19 @@ export const saeRequest = async (
   }
 
   if (!response.ok) {
-    throw new SaeApiError(
+    const message =
       readPayloadError(payload) ||
-        `La facturación respondió con estado HTTP ${response.status}`,
-      response.status,
-    );
+      `La facturación respondió con estado HTTP ${response.status}`;
+    console.warn("[SAE] http_error", {
+      method,
+      path,
+      http_status: response.status,
+      message,
+      request_body: init?.body ?? null,
+      response_payload: payload,
+      response_raw: raw.slice(0, 2000),
+    });
+    throw new SaeApiError(message, response.status, payload, raw);
   }
 
   return payload;
@@ -169,12 +200,36 @@ export const postSaePayment = async (
   body: Record<string, unknown>,
 ) => {
   const path = modo === "conciliados" ? "/v1/pagos/conciliados" : "/v1/pagos/reportes";
-  const payload = await saeRequest(credentials, path, { method: "POST", body });
-  const record = asRecord(payload);
+  console.info("[SAE] payment_request", {
+    modo,
+    path,
+    method: "POST",
+    payload: body,
+  });
+
+  const responsePayload = await saeRequest(credentials, path, {
+    method: "POST",
+    body,
+  });
+  const record = asRecord(responsePayload);
+  console.info("[SAE] payment_response", {
+    modo,
+    path,
+    success: record?.success ?? null,
+    response: responsePayload,
+  });
+
   if (record && record.success === false) {
-    const data = asRecord(record.data);
-    const info = typeof data?.info === "string" ? data.info.trim() : "";
-    throw new SaeApiError(info || "La facturación rechazó el pago", 422);
+    const info = readRejectedInfo(responsePayload) || "La facturación rechazó el pago";
+    console.warn("[SAE] payment_rejected", {
+      modo,
+      path,
+      payload: body,
+      response: responsePayload,
+      message: info,
+    });
+    throw new SaeApiError(info, 422, responsePayload, null);
   }
-  return payload;
+
+  return responsePayload;
 };
