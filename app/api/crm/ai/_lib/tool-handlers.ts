@@ -3,10 +3,7 @@ import { associateWisproClient } from "@/app/crm/_lib/wispro-associate";
 import type { WisproSearchResult } from "@/app/crm/_lib/types";
 import { WisproApiError } from "@/app/api/crm/_lib/wispro-api";
 import { identifySaeClientByCedula } from "@/lib/sae/identify";
-import {
-  InnoverPaymentsError,
-  submitInnoverPayment,
-} from "@/app/api/crm/_lib/innover-payments";
+import { readSaePaymentSnapshot } from "@/lib/sae/contract";
 import {
   applyCrmPaymentExtraction,
   intakeCrmReceipt,
@@ -63,6 +60,7 @@ import { recordTechnicianEvent } from "@/lib/crm-technicians";
 import {
   isUnsafeCustomerReply,
   SAFE_INTERNAL_LEAK_CUSTOMER_REPLY,
+  toCustomerVisibleReply,
 } from "./reply-sanitizer";
 import { auditToolInvocation } from "./tool-audit";
 
@@ -185,41 +183,11 @@ const resolvePhoneId = (ctx: AgentRunContext) => {
   return candidates[0] || null;
 };
 
-const resolvePaymentMatch = (
-  ctx: AgentRunContext,
-  wisproId?: string | null,
-): { ok: true; match: WisproSearchResult } | { ok: false; error: string } => {
-  if (wisproId) {
-    const match = ctx.lastLookupByWisproId.get(wisproId);
-    if (!match) {
-      return {
-        ok: false,
-        error:
-          "wispro_id no está en el lookup reciente. Llama lookup_wispro_by_cedula otra vez.",
-      };
-    }
-    return { ok: true, match };
-  }
+const PAYMENT_REGISTERED_MESSAGE =
+  "Registramos tu comprobante de pago. Un asesor lo validará en breve.";
 
-  const matches = [...ctx.lastLookupByWisproId.values()];
-  if (matches.length === 1) {
-    return { ok: true, match: matches[0] };
-  }
-
-  if (matches.length > 1) {
-    return {
-      ok: false,
-      error:
-        "Hay varios matches de Wispro. Confirma con el usuario y pasa wispro_id.",
-    };
-  }
-
-  return {
-    ok: false,
-    error:
-      "Falta lookup Wispro. Si el cliente aún no dio cédula, PÍDELA (no hagas handoff). Cuando la tenga, llama lookup_wispro_by_cedula y luego submit_payment_receipt.",
-  };
-};
+const PAYMENT_ADVISOR_REVIEW_MESSAGE =
+  "Recibimos tu comprobante y tu cédula. Un asesor los verificará en breve.";
 
 const findReceiptMessage = async (ctx: AgentRunContext) => {
   if (ctx.triggerMessageId) {
@@ -292,7 +260,10 @@ const persistReceiptToCrm = async (
   if (!messageId) return { ok: false, payment: null, duplicate: false };
 
   const cedula = input.cedula || ctx.linkedCedula;
-  const wisproClientId = input.wisproClientId || ctx.linkedWisproId;
+  const wisproClientId =
+    input.wisproClientId === undefined
+      ? ctx.linkedWisproId
+      : input.wisproClientId;
   const clientName = input.clientName || ctx.linkedClientName || ctx.waName;
 
   if (!cedula) {
@@ -637,7 +608,7 @@ const handleLookup = async (
           count: 0,
           linked: false,
           error: identified.message,
-          hint: "No digas que identificaste la cuenta. Pide verificar la cédula o, si insiste, escalate_to_human.",
+          hint: "Esa cédula no está en SAE. Si ya tienes el comprobante (monto, banco y referencia), llama submit_payment_receipt con la cédula: el sistema entrega el caso a un asesor. No digas que el pago quedó registrado. Si no hay comprobante, pide verificar la cédula.",
         },
       };
     }
@@ -847,112 +818,23 @@ const handleSubmitPaymentReceipt = async (
       response: {
         ok: false,
         error: "Monto inválido en bolívares",
-        hint: "Verifica que el monto del comprobante sea legible y reintenta.",
+        hint: "Verifica que el monto del comprobante sea legible y reintenta. No hagas handoff.",
         crm_payment_saved: false,
       },
     };
   }
 
-  let bcvRate: number;
-  let bcvAsOf: string;
-  try {
-    const rate = await getBcvRate();
-    bcvRate = rate.rate;
-    bcvAsOf = rate.asOf;
-  } catch (error) {
-    const message =
-      error instanceof DolarVzlaError
-        ? error.message
-        : error instanceof Error
-          ? error.message
-          : "No se pudo obtener la tasa BCV del día";
-
-    return {
-      name: SUBMIT_PAYMENT_RECEIPT_TOOL,
-      ok: false,
-      response: {
-        ok: false,
-        error: message,
-        hint: "No se pudo convertir el monto de Bs a USD. Reintenta en unos segundos.",
-        crm_payment_saved: false,
-      },
-    };
-  }
-
-  const amountUsd = convertBsToUsd(amountBs, bcvRate);
-  if (!Number.isFinite(amountUsd) || amountUsd <= 0) {
-    return {
-      name: SUBMIT_PAYMENT_RECEIPT_TOOL,
-      ok: false,
-      response: {
-        ok: false,
-        error: "No se pudo convertir el monto de Bs a USD",
-        hint: "Verifica el monto y la tasa BCV del día.",
-        crm_payment_saved: false,
-      },
-    };
-  }
-
-  const matchResult = resolvePaymentMatch(ctx, parsed.data.wispro_id);
-  if (!matchResult.ok) {
-    return {
-      name: SUBMIT_PAYMENT_RECEIPT_TOOL,
-      ok: false,
-      response: {
-        ok: false,
-        error: matchResult.error,
-        pending_receipt_saved: Boolean(receiptMessage?.id),
-        crm_payment_saved: false,
-        needs_cedula: ctx.lastLookupByWisproId.size === 0,
-        hint:
-          ctx.lastLookupByWisproId.size === 0
-            ? "Datos del comprobante listos en el chat. Pide la cédula del abonado y luego lookup + submit. NO escalate."
-            : matchResult.error,
-      },
-    };
-  }
-
-  const phoneId = resolvePhoneId(ctx);
-  if (!phoneId) {
-    const message = forClient(
-      ctx,
-      "No pudimos identificar tu número de WhatsApp. Un asesor te ayudará en breve.",
-    );
-    const label = await applyPaymentVerificationLabel(ctx);
-    markHandoff(ctx, "payment_missing_phone", message);
-    return {
-      name: SUBMIT_PAYMENT_RECEIPT_TOOL,
-      ok: false,
-      response: {
-        ok: false,
-        error: "No hay phone_id WhatsApp para este chat",
-        should_handoff: true,
-        label_applied: label.applied,
-        label_id: label.labelId,
-        crm_payment_saved: false,
-      },
-      stopAgent: true,
-      shouldHandoff: true,
-      handoffMessage: message,
-      handoffReason: "payment_missing_phone",
-    };
-  }
-
-  const match = matchResult.match;
-  const cedula =
-    parsed.data.cedula ||
-    match.customer.national_identification_number ||
-    ctx.lastLookupCedula ||
-    ctx.linkedCedula;
-
-  if (!cedula) {
+  const cedula = String(
+    parsed.data.cedula || ctx.linkedCedula || ctx.lastLookupCedula || "",
+  ).replace(/\D/g, "");
+  if (!/^[0-9]{5,20}$/.test(cedula)) {
     return {
       name: SUBMIT_PAYMENT_RECEIPT_TOOL,
       ok: false,
       response: {
         ok: false,
         error: "Falta cédula",
-        hint: "Pide la cédula y haz lookup_wispro_by_cedula. No hagas handoff.",
+        hint: "Pide la cédula (solo números). No hagas handoff y no menciones Wispro.",
         needs_cedula: true,
         crm_payment_saved: false,
         pending_receipt_saved: Boolean(receiptMessage?.id),
@@ -960,27 +842,114 @@ const handleSubmitPaymentReceipt = async (
     };
   }
 
-  const payload = {
-    client_id: match.customer.id,
-    amount: String(amountUsd),
-    transaction_code: transactionCode,
-    bank,
-    name: match.customer.name,
-    cedula,
-    phone_id: phoneId,
+  const handoffReview = async (
+    reason: string,
+    message: string,
+    extra?: Record<string, unknown>,
+  ): Promise<ToolHandlerResult> => {
+    const label = await applyPaymentVerificationLabel(ctx);
+    markHandoff(ctx, reason, message);
+    if (receiptMessage?.id) {
+      const { error: reviewError } = await ctx.supabase
+        .from("messages")
+        .update({
+          metadata: {
+            ...existingMetadata,
+            payment_review_reason: reason,
+            payment_review_cedula: cedula,
+            ...extra,
+          },
+        })
+        .eq("id", receiptMessage.id);
+      if (reviewError) {
+        console.warn("[AI_PAYMENT] review_metadata_failed", {
+          messageId: receiptMessage.id,
+          error: reviewError.message,
+        });
+      }
+    }
+    return {
+      name: SUBMIT_PAYMENT_RECEIPT_TOOL,
+      ok: true,
+      response: {
+        ok: true,
+        should_handoff: true,
+        registered_in_sae: reason === "payment_registered_sae",
+        crm_payment_saved: Boolean(extra?.crm_payment_id),
+        label_applied: label.applied,
+        label_id: label.labelId,
+        message_id: receiptMessage?.id ?? null,
+        cedula,
+        hint: `${message} No agregues otro mensaje ni digas que Wispro intervino.`,
+      },
+      stopAgent: true,
+      shouldHandoff: true,
+      handoffMessage: message,
+      handoffReason: reason,
+    };
   };
 
-  // Single CRM write + Innover POST only when all required fields are present.
+  let identified;
+  try {
+    identified = await identifySaeClientByCedula({
+      supabase: ctx.supabase,
+      cedula,
+      conversationId: ctx.conversationId,
+      conversationPhone: ctx.customerPhone,
+      whatsappId: ctx.whatsappId,
+    });
+  } catch (error) {
+    console.warn("[AI_PAYMENT] sae_identify_failed", {
+      conversationId: ctx.conversationId,
+      error: error instanceof Error ? error.message : "unknown_error",
+    });
+    return handoffReview(
+      "payment_sae_unavailable",
+      PAYMENT_ADVISOR_REVIEW_MESSAGE,
+    );
+  }
+
+  if (!identified.ok || !identified.linked || !identified.clientId) {
+    return handoffReview(
+      "payment_sae_client_not_found",
+      PAYMENT_ADVISOR_REVIEW_MESSAGE,
+      { sae_identify_message: identified.message },
+    );
+  }
+
+  ctx.clientId = identified.clientId;
+  ctx.linkedCedula = identified.cedula || cedula;
+  ctx.linkedClientName = identified.name;
+
+  let bcvRate: number | null = null;
+  let bcvAsOf: string | null = null;
+  let amountUsd: number | null = null;
+  try {
+    const rate = await getBcvRate();
+    bcvRate = rate.rate;
+    bcvAsOf = rate.asOf;
+    const converted = convertBsToUsd(amountBs, rate.rate);
+    amountUsd = Number.isFinite(converted) && converted > 0 ? converted : null;
+  } catch (error) {
+    console.warn("[AI_PAYMENT] bcv_rate_unavailable", {
+      error: error instanceof DolarVzlaError || error instanceof Error
+        ? error.message
+        : "unknown_error",
+    });
+  }
+
+  const phoneId = resolvePhoneId(ctx);
+  const crmAmount = String(amountUsd ?? amountBs);
   const persisted = await persistReceiptToCrm(ctx, {
     receiptMessage,
-    clientName: payload.name,
-    cedula: payload.cedula,
-    amount: payload.amount,
-    bank: payload.bank,
-    transactionCode: payload.transaction_code,
+    clientName: identified.name,
+    cedula,
+    amount: crmAmount,
+    bank,
+    transactionCode,
     comment,
-    wisproClientId: payload.client_id,
-    phoneId: payload.phone_id,
+    wisproClientId: null,
+    phoneId,
     status: "EN_PROCESO",
     extraMetadata: {
       extracted_at: new Date().toISOString(),
@@ -990,144 +959,51 @@ const handleSubmitPaymentReceipt = async (
       bcv_rate: bcvRate,
       bcv_as_of: bcvAsOf,
       account_last_digits: accountLastDigits,
+      sae_source: "ai",
     },
   });
 
-  if (!persisted.ok || (!persisted.payment && !persisted.duplicate)) {
-    return {
-      name: SUBMIT_PAYMENT_RECEIPT_TOOL,
-      ok: false,
-      response: {
-        ok: false,
-        error: "No se pudo guardar el pago en CRM",
-        hint: "Reintenta submit_payment_receipt. No digas que el pago quedó registrado.",
-        crm_payment_saved: false,
-      },
-    };
+  if (persisted.duplicate) {
+    return handoffReview(
+      "payment_already_submitted",
+      "Tu comprobante ya fue registrado. Un asesor lo verificará en breve.",
+    );
   }
 
-  let innoverStatus: number | null = null;
-  let innoverBody: unknown = null;
-  let innoverError: string | null = null;
-
-  try {
-    const result = await submitInnoverPayment(payload);
-    innoverStatus = result.status;
-    innoverBody = result.body;
-  } catch (error) {
-    innoverError =
-      error instanceof InnoverPaymentsError
-        ? error.message
-        : error instanceof Error
-          ? error.message
-          : "No se pudo registrar el pago en Innover";
-    console.warn("[AI_AGENT] innover_soft_fail", {
-      messageId: receiptMessage?.id ?? null,
-      error: innoverError,
-    });
+  if (!persisted.ok || !persisted.payment) {
+    return handoffReview(
+      "payment_crm_save_failed",
+      PAYMENT_ADVISOR_REVIEW_MESSAGE,
+    );
   }
 
-  if (persisted.payment?.id) {
-    await applyCrmPaymentExtraction(ctx.supabase, {
-      messageId: receiptMessage?.id ?? ctx.triggerMessageId,
-      clientId: ctx.clientId,
-      conversationId: ctx.conversationId,
-      wisproClientId: payload.client_id,
-      clientName: payload.name,
-      cedula: payload.cedula,
-      amount: payload.amount,
-      bank: payload.bank,
-      transactionCode: payload.transaction_code,
-      comment,
-      status: "EN_PROCESO",
-      source: ctx.paymentRequestedByAgentId ? "advisor" : "ai",
-      externalApiStatus: innoverStatus,
-      externalResponse: innoverBody,
-      errorMessage: innoverError,
-      receiptMetadata: {
-        innover_soft_fail: Boolean(innoverError),
-        amount_bs: amountBs,
-        amount_usd: amountUsd,
-        bcv_rate: bcvRate,
-        bcv_as_of: bcvAsOf,
-      },
-    });
-  }
-
-  // Silent Wispro payment promise. Never changes the client-facing message.
-  const promiseMetadata: Record<string, unknown> = {
-    payment_promise_created: false,
-    payment_promise_source: "disabled",
-    payment_promise_error: null,
-  };
-  const promiseCreated = false;
+  const saeSnapshot = readSaePaymentSnapshot(persisted.payment.receipt_metadata);
+  const registeredInSae = saeSnapshot.stage === "registrada";
+  const clientMessage = registeredInSae
+    ? PAYMENT_REGISTERED_MESSAGE
+    : PAYMENT_ADVISOR_REVIEW_MESSAGE;
 
   if (receiptMessage?.id) {
-    const { error: updateError } = await ctx.supabase
-      .from("messages")
-      .update({
-        metadata: {
-          ...existingMetadata,
-          payment_submitted: true,
-          payment_submitted_at: new Date().toISOString(),
-          payment_submitted_run_id: ctx.runId,
-          payment_submitted_payload: payload,
-          payment_api_status: innoverStatus,
-          payment_submit_error: innoverError,
-          payment_comment: comment,
-          payment_amount_bs: amountBs,
-          payment_amount_usd: amountUsd,
-          payment_bcv_rate: bcvRate,
-          payment_bcv_as_of: bcvAsOf,
-          pending_receipt: null,
-          crm_payment_id: persisted.payment?.id ?? null,
-          crm_payment_duplicate: persisted.duplicate,
-          ...promiseMetadata,
-        },
-      })
-      .eq("id", receiptMessage.id);
-
-    if (updateError) {
-      console.warn("[AI_PAYMENT] metadata_update_failed", {
-        messageId: receiptMessage.id,
-        error: updateError.message,
-      });
-    }
+    existingMetadata.payment_submitted = true;
+    existingMetadata.crm_payment_id = persisted.payment.id;
+    existingMetadata.pending_receipt = null;
   }
 
-  const message = forClient(
-    ctx,
-    "Registramos tu comprobante de pago. Un asesor lo verificará en breve.",
-  );
-  const label = await applyPaymentVerificationLabel(ctx);
-  markHandoff(ctx, "payment_submitted", message);
-
-  return {
-    name: SUBMIT_PAYMENT_RECEIPT_TOOL,
-    ok: true,
-    response: {
-      ok: true,
-      alreadyProcessed: false,
-      submitted: true,
-      should_handoff: true,
-      message_id: receiptMessage?.id ?? null,
-      crm_payment_id: persisted.payment?.id ?? null,
-      client_id: payload.client_id,
-      amount: payload.amount,
-      transaction_code: payload.transaction_code,
-      bank: payload.bank,
-      name: payload.name,
-      cedula: payload.cedula,
-      label_applied: label.applied,
-      label_id: label.labelId,
-      payment_promise_created: promiseCreated,
-      hint: message,
+  return handoffReview(
+    registeredInSae ? "payment_registered_sae" : "payment_sae_needs_advisor",
+    clientMessage,
+    {
+      payment_submitted: true,
+      payment_submitted_at: new Date().toISOString(),
+      payment_submitted_run_id: ctx.runId,
+      payment_amount_bs: amountBs,
+      payment_amount_usd: amountUsd,
+      crm_payment_id: persisted.payment.id,
+      sae_stage: saeSnapshot.stage,
+      sae_registered: registeredInSae,
+      pending_receipt: null,
     },
-    stopAgent: true,
-    shouldHandoff: true,
-    handoffMessage: message,
-    handoffReason: "payment_submitted",
-  };
+  );
 };
 
 const handleEscalate = async (
@@ -1149,12 +1025,18 @@ const handleEscalate = async (
   const candidateMessage =
     parsed.data.message?.trim() ||
     "Un asesor de nuestro equipo continuará contigo en breve.";
-  const message = forClient(
-    ctx,
-    isUnsafeCustomerReply(candidateMessage)
-      ? SAFE_INTERNAL_LEAK_CUSTOMER_REPLY
-      : candidateMessage,
-  );
+  const visible = toCustomerVisibleReply(candidateMessage);
+  const message =
+    visible.reason === "payment_receipt_ack"
+      ? visible.message
+      : forClient(
+          ctx,
+          visible.replaced
+            ? visible.message
+            : isUnsafeCustomerReply(candidateMessage)
+              ? SAFE_INTERNAL_LEAK_CUSTOMER_REPLY
+              : candidateMessage,
+        );
 
   const isSupport =
     parsed.data.category === "support" ||

@@ -19,8 +19,8 @@ import {
 } from "./guaranteed-reply";
 import { classifyInboundIntent, getLatestInboundMessage, type InboundIntent } from "./inbound-intent";
 import {
-  detectInternalLeakInCustomerReply,
   SAFE_INTERNAL_LEAK_CUSTOMER_REPLY,
+  toCustomerVisibleReply,
 } from "./reply-sanitizer";
 import {
   claimConversationAiLock,
@@ -713,6 +713,23 @@ export const replyToConversationWithAi = async (
     const ack = delayedAck ? await delayedAck.wait() : { sent: false };
     ackSent = ack.sent;
 
+    const visibleReply = toCustomerVisibleReply(decision.message.trim());
+    if (visibleReply.replaced) {
+      console.warn(`${LOG_PREFIX} outbound_internal_leak_blocked`, {
+        ...baseContext,
+        action: visibleReply.handoff ? "handoff" : decision.action,
+        runId: decision.runId,
+        reason: visibleReply.reason,
+        preview: decision.message.slice(0, 160),
+      });
+      decision = {
+        ...decision,
+        action: visibleReply.handoff ? "handoff" : decision.action,
+        message: visibleReply.message,
+        reason: visibleReply.reason ?? decision.reason,
+      };
+    }
+
     console.log(`${LOG_PREFIX} decision`, {
       ...baseContext,
       action: decision.action,
@@ -809,17 +826,14 @@ export const replyToConversationWithAi = async (
         return tryHandoffFallback("handoff_empty_message");
       }
 
-      const handoffLeak = detectInternalLeakInCustomerReply(handoffTextRaw);
-      const handoffText = handoffLeak.matched
-        ? SAFE_INTERNAL_LEAK_CUSTOMER_REPLY
-        : handoffTextRaw;
-      if (handoffLeak.matched) {
+      const handoffVisible = toCustomerVisibleReply(handoffTextRaw);
+      const handoffText = handoffVisible.message || SAFE_INTERNAL_LEAK_CUSTOMER_REPLY;
+      if (handoffVisible.replaced) {
         console.warn(`${LOG_PREFIX} outbound_internal_leak_blocked`, {
           ...baseContext,
           action: "handoff",
           runId: decision.runId,
-          reason: handoffLeak.reason,
-          matchedToken: handoffLeak.matchedToken,
+          reason: handoffVisible.reason,
           preview: handoffTextRaw.slice(0, 160),
         });
       }
@@ -943,17 +957,14 @@ export const replyToConversationWithAi = async (
       return sendFallback("empty_model_reply", { skipSoftWhatsApp: ackSent });
     }
 
-    const replyLeak = detectInternalLeakInCustomerReply(replyTextRaw);
-    const replyText = replyLeak.matched
-      ? SAFE_INTERNAL_LEAK_CUSTOMER_REPLY
-      : replyTextRaw;
-    if (replyLeak.matched) {
+    const replyVisible = toCustomerVisibleReply(replyTextRaw);
+    const replyText = replyVisible.message || SAFE_INTERNAL_LEAK_CUSTOMER_REPLY;
+    if (replyVisible.replaced) {
       console.warn(`${LOG_PREFIX} outbound_internal_leak_blocked`, {
         ...baseContext,
-        action: "reply",
+        action: replyVisible.handoff ? "handoff" : "reply",
         runId: decision.runId,
-        reason: replyLeak.reason,
-        matchedToken: replyLeak.matchedToken,
+        reason: replyVisible.reason,
         preview: replyTextRaw.slice(0, 160),
       });
     }
@@ -1042,6 +1053,7 @@ export const replyToConversationWithAi = async (
         preview: replyText,
         updated_at: now,
         last_message_at: now,
+        ...(replyVisible.handoff ? { human_mode: true } : {}),
       })
       .eq("id", conversation.id);
 

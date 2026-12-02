@@ -76,7 +76,9 @@ import {
 import {
   CUSTOMER_REPLY_SANITIZE_INSTRUCTION,
   detectInternalLeakInCustomerReply,
+  isHardInternalLeak,
   SAFE_INTERNAL_LEAK_CUSTOMER_REPLY,
+  toCustomerVisibleReply,
 } from "./reply-sanitizer";
 
 const LOG_PREFIX = "[AI_AGENT]";
@@ -281,10 +283,16 @@ const resolveSafeCustomerReply = async (input: {
   model: string;
   timeoutsMs: number[];
   logContext: Record<string, unknown>;
-}): Promise<{ message: string; reason?: string }> => {
+}): Promise<{ message: string; reason?: string; handoff?: boolean }> => {
   const leak = detectInternalLeakInCustomerReply(input.candidate);
   if (!leak.matched) {
-    return { message: input.candidate };
+    const visible = toCustomerVisibleReply(input.candidate);
+    if (!visible.replaced) return { message: input.candidate };
+    return {
+      message: visible.message,
+      reason: visible.reason ?? undefined,
+      handoff: visible.handoff,
+    };
   }
 
   console.warn(`${LOG_PREFIX} internal_leak_blocked`, {
@@ -293,6 +301,21 @@ const resolveSafeCustomerReply = async (input: {
     matchedToken: leak.matchedToken,
     preview: input.candidate.slice(0, 160),
   });
+
+  if (isHardInternalLeak(input.candidate, leak)) {
+    const visible = toCustomerVisibleReply(input.candidate);
+    console.warn(`${LOG_PREFIX} internal_leak_replaced`, {
+      ...input.logContext,
+      reason: visible.reason,
+      handoff: visible.handoff,
+      preview: visible.message.slice(0, 160),
+    });
+    return {
+      message: visible.message,
+      reason: visible.reason ?? leak.reason,
+      handoff: visible.handoff,
+    };
+  }
 
   const sanitized = await generateAiWithRetry({
     systemPrompt: `${input.systemPrompt}\n\n${CUSTOMER_REPLY_SANITIZE_INSTRUCTION}`,
@@ -334,9 +357,11 @@ const resolveSafeCustomerReply = async (input: {
     rewriteLeakReason: rewriteLeak.matched ? rewriteLeak.reason : null,
   });
 
+  const visible = toCustomerVisibleReply(rewritten || input.candidate);
   return {
-    message: SAFE_INTERNAL_LEAK_CUSTOMER_REPLY,
-    reason: "internal_leak_safe_fallback",
+    message: visible.message || SAFE_INTERNAL_LEAK_CUSTOMER_REPLY,
+    reason: visible.reason ?? "internal_leak_safe_fallback",
+    handoff: visible.handoff,
   };
 };
 
@@ -462,10 +487,11 @@ const runAgentLoop = async (input: {
       ...logContext,
       preview: safeReply.message.slice(0, 160),
       sanitizeReason: safeReply.reason ?? null,
+      handoff: Boolean(safeReply.handoff),
     });
 
     return {
-      action: "reply",
+      action: safeReply.handoff ? "handoff" : "reply",
       message: safeReply.message,
       reason: safeReply.reason,
       runId: input.ctx.runId,
@@ -484,22 +510,25 @@ const runAgentLoop = async (input: {
   }
 
   if (input.ctx.directReply) {
+    const visible = toCustomerVisibleReply(input.ctx.directReply);
     return {
-      action: "reply",
-      message: input.ctx.directReply,
-      reason: "direct_tool_reply",
+      action: visible.handoff ? "handoff" : "reply",
+      message: visible.message,
+      reason: visible.reason || "direct_tool_reply",
       runId: input.ctx.runId,
       clientId: input.ctx.clientId,
     };
   }
 
   if (input.ctx.escalated) {
+    const handoffRaw =
+      input.ctx.escalateMessage ||
+      defaultAdvisorHandoffMessage(input.ctx.officeHours);
+    const visible = toCustomerVisibleReply(handoffRaw);
     return {
       action: "handoff",
-      message:
-        input.ctx.escalateMessage ||
-        defaultAdvisorHandoffMessage(input.ctx.officeHours),
-      reason: input.ctx.escalateReason || "escalate_to_human",
+      message: visible.message,
+      reason: visible.reason || input.ctx.escalateReason || "escalate_to_human",
       runId: input.ctx.runId,
       clientId: input.ctx.clientId,
     };
@@ -530,7 +559,7 @@ const runAgentLoop = async (input: {
   });
 
   return {
-    action: "reply",
+    action: safeFallback.handoff ? "handoff" : "reply",
     message: safeFallback.message,
     reason: safeFallback.reason || "tool_loop_exhausted",
     runId: input.ctx.runId,

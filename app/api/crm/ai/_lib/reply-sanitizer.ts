@@ -89,8 +89,29 @@ const PROMPT_LEAK_FRAGMENTS = [
 const PROMPT_META_PATTERN =
   /\b(?:system\s*prompt|systeminstruction|let'?s\s+check|check\s+welcome|chain[\s-]?of[\s-]?thought|razonamiento\s+interno|thinking\s*:|análisis\s+interno|analisis\s+interno)\b/i;
 
+const STRUCTURAL_MARKUP_PATTERN =
+  /<\s*\/?\s*think\b|<\s*\/?\s*tool_call\b|<\s*function\s*=|<\s*parameter\s*=/i;
+
+const ENGLISH_META_PATTERN =
+  /\b(?:let'?s\s+check|let\s+me\s+(?:check|tag|escalate)|in\s+system\s+prompt|do\s+not\s+introduce\s+yourself|already\s+in\s+progress|the\s+tool\s+keeps|per\s+the\s+rules|i\s+should\s+not\s+show|this\s+is\s+a\s+system\s+issue)\b/i;
+
+const PAYMENT_CONTEXT_PATTERN =
+  /\b(?:pagos?|comprobante|wispro|verificacion_pago|verificar\s+pago|banplus|bancamiga|binance|zelle|recibo|receipt|c[eé]dula|lookup)\b/i;
+
 const SAFE_CUSTOMER_REPLY =
   "Recibí tu mensaje. Dame un momento para procesarlo. ¿Me lo puedes confirmar en una frase? 😊";
+
+/** Fixed WhatsApp copy when a payment turn leaks internal reasoning. */
+export const PAYMENT_RECEIPT_ACK_REPLY =
+  "Recibimos tu pago. Un asesor lo validará en breve.";
+
+const HARD_LEAK_REASONS = new Set([
+  "think_block",
+  "tool_call_markup",
+  "english_meta_monologue",
+  "prompt_meta_pattern",
+  "prompt_leak_fragment",
+]);
 
 const TOOL_NAME_PATTERN = new RegExp(
   `\\b(?:${CUSTOMER_VISIBLE_TOOL_NAMES.join("|")})\\b`,
@@ -111,6 +132,22 @@ export const detectInternalLeakInCustomerReply = (
 ): InternalLeakResult => {
   const trimmed = text.trim();
   if (!trimmed) return { matched: false };
+
+  if (/<\s*\/?\s*think\b/i.test(trimmed)) {
+    return {
+      matched: true,
+      reason: "think_block",
+      matchedToken: "<think>",
+    };
+  }
+
+  if (/<\s*\/?\s*tool_call\b|<\s*function\s*=|<\s*parameter\s*=/i.test(trimmed)) {
+    return {
+      matched: true,
+      reason: "tool_call_markup",
+      matchedToken: "<tool_call>",
+    };
+  }
 
   const normalized = trimmed.toLowerCase().replace(/\s+/g, " ");
 
@@ -161,12 +198,7 @@ export const detectInternalLeakInCustomerReply = (
     }
   }
 
-  // English debug monologue mixed into an otherwise Spanish CRM reply.
-  if (
-    /\b(?:let'?s\s+check|in\s+system\s+prompt|do\s+not\s+introduce\s+yourself|already\s+in\s+progress)\b/i.test(
-      trimmed,
-    )
-  ) {
+  if (ENGLISH_META_PATTERN.test(trimmed)) {
     return {
       matched: true,
       reason: "english_meta_monologue",
@@ -188,6 +220,90 @@ export const SAFE_INTERNAL_LEAK_CUSTOMER_REPLY = SAFE_CUSTOMER_REPLY;
 
 /** @deprecated Prefer SAFE_INTERNAL_LEAK_CUSTOMER_REPLY. */
 export const SAFE_TOOL_LEAK_CUSTOMER_REPLY = SAFE_INTERNAL_LEAK_CUSTOMER_REPLY;
+
+export const stripInternalMarkup = (text: string) =>
+  text
+    .replace(
+      /<\s*think\b[^>]*>[\s\S]*?<\s*\/\s*think\s*>|<\s*think\b[^>]*>[\s\S]*$/gi,
+      " ",
+    )
+    .replace(
+      /<\s*tool_call\b[^>]*>[\s\S]*?<\s*\/\s*tool_call\s*>|<\s*tool_call\b[^>]*>[\s\S]*$/gi,
+      " ",
+    )
+    .replace(/<\s*\/?\s*function\b[^>]*>/gi, " ")
+    .replace(/<\s*\/?\s*parameter\b[^>]*>/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+export const hasStructuralModelMarkup = (text: string) =>
+  STRUCTURAL_MARKUP_PATTERN.test(text);
+
+export const isPaymentContextText = (text: string) =>
+  PAYMENT_CONTEXT_PATTERN.test(text);
+
+export const isHardInternalLeak = (text: string, leak: InternalLeakMatch) =>
+  HARD_LEAK_REASONS.has(leak.reason) || hasStructuralModelMarkup(text);
+
+export type CustomerVisibleReply = {
+  message: string;
+  replaced: boolean;
+  handoff: boolean;
+  reason: string | null;
+};
+
+/**
+ * Last gate before WhatsApp. Structural dumps (think / tool XML / English
+ * debug) never reach the client. Payment turns become one fixed confirmation.
+ */
+export const toCustomerVisibleReply = (text: string): CustomerVisibleReply => {
+  const trimmed = text.trim();
+  if (!trimmed) {
+    return { message: "", replaced: false, handoff: false, reason: null };
+  }
+
+  const markup = hasStructuralModelMarkup(trimmed);
+  const stripped = markup ? stripInternalMarkup(trimmed) : trimmed;
+  const leak = detectInternalLeakInCustomerReply(stripped || trimmed);
+
+  if (!markup && !leak.matched) {
+    return { message: trimmed, replaced: false, handoff: false, reason: null };
+  }
+
+  if (markup && stripped && !detectInternalLeakInCustomerReply(stripped).matched) {
+    if (isPaymentContextText(trimmed)) {
+      return {
+        message: PAYMENT_RECEIPT_ACK_REPLY,
+        replaced: true,
+        handoff: true,
+        reason: "payment_receipt_ack",
+      };
+    }
+
+    return {
+      message: stripped,
+      replaced: stripped !== trimmed,
+      handoff: false,
+      reason: "stripped_internal_markup",
+    };
+  }
+
+  if (isPaymentContextText(trimmed) || isPaymentContextText(stripped)) {
+    return {
+      message: PAYMENT_RECEIPT_ACK_REPLY,
+      replaced: true,
+      handoff: true,
+      reason: "payment_receipt_ack",
+    };
+  }
+
+  return {
+    message: SAFE_INTERNAL_LEAK_CUSTOMER_REPLY,
+    replaced: true,
+    handoff: false,
+    reason: leak.matched ? leak.reason : "internal_leak_safe_fallback",
+  };
+};
 
 export const CUSTOMER_REPLY_SANITIZE_INSTRUCTION = [
   "IMPORTANTE: responde SOLO al cliente en español claro por WhatsApp.",
