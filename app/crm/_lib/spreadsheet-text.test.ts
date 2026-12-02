@@ -80,6 +80,22 @@ describe("workbookBufferToText", () => {
     expect(text).toContain("150.50");
   });
 
+  it("lee un .xls exportado como HTML con tabla", () => {
+    const html = Buffer.from(
+      `<html><body><table>
+<tr><td>Fecha</td><td>Referencia</td><td>Descripción</td><td>Débito</td><td>Crédito</td><td>Saldo</td></tr>
+<tr><td></td><td></td><td>Saldo Total</td><td></td><td></td><td>691.573,16</td></tr>
+<tr><td>02/12/2026</td><td>'008238772657</td><td>Pago Plus Recibido Otros Banco</td><td></td><td>27.963,00</td><td>691.573,16</td></tr>
+<tr><td></td><td></td><td>Saldo Inicial</td><td></td><td></td><td>643.610,16</td></tr>
+</table></body></html>`,
+    );
+
+    const text = workbookBufferToText(html);
+    expect(text).toContain("Fecha\tReferencia\tDescripción\tDébito\tCrédito\tSaldo");
+    expect(text).toContain("'008238772657");
+    expect(text).toContain("27.963,00");
+  });
+
   it("lee un libro BIFF .xls con textos y montos", () => {
     const raw = Buffer.concat([
       biffBof(0x0005),

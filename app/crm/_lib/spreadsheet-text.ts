@@ -67,10 +67,70 @@ const looksLikeExcelDate = (
   return /[dmy]/.test(code) && !/[hs]/.test(code);
 };
 
+const CENTRAL_DIR_HEADER = 0x02014b50;
+const END_OF_CENTRAL_DIR = 0x06054b50;
+
+const inflateZipPayload = (compressed: Buffer, method: number) => {
+  if (method === 0) return Buffer.from(compressed);
+  if (method === 8) return inflateRawSync(compressed);
+  throw new Error("El Excel usa una compresión que no se puede leer");
+};
+
+const findEndOfCentralDirectory = (buffer: Buffer) => {
+  const min = Math.max(0, buffer.length - 65_557);
+  for (let offset = buffer.length - 22; offset >= min; offset -= 1) {
+    if (buffer.readUInt32LE(offset) === END_OF_CENTRAL_DIR) return offset;
+  }
+  return -1;
+};
+
 const readZipEntries = (buffer: Buffer) => {
   const entries = new Map<string, Buffer>();
-  let offset = 0;
+  const eocd = findEndOfCentralDirectory(buffer);
 
+  if (eocd >= 0) {
+    const totalEntries = buffer.readUInt16LE(eocd + 10);
+    let offset = buffer.readUInt32LE(eocd + 16);
+
+    for (let index = 0; index < totalEntries; index += 1) {
+      if (offset + 46 > buffer.length) break;
+      if (buffer.readUInt32LE(offset) !== CENTRAL_DIR_HEADER) break;
+
+      const method = buffer.readUInt16LE(offset + 10);
+      const compressedSize = buffer.readUInt32LE(offset + 20);
+      const fileNameLength = buffer.readUInt16LE(offset + 28);
+      const extraLength = buffer.readUInt16LE(offset + 30);
+      const commentLength = buffer.readUInt16LE(offset + 32);
+      const localOffset = buffer.readUInt32LE(offset + 42);
+      const nameStart = offset + 46;
+      const fileName = buffer
+        .toString("utf8", nameStart, nameStart + fileNameLength)
+        .replaceAll("\\", "/");
+
+      if (localOffset + 30 > buffer.length) {
+        throw new Error("El Excel está incompleto");
+      }
+      if (buffer.readUInt32LE(localOffset) !== LOCAL_FILE_HEADER) {
+        throw new Error("El archivo no es un Excel válido");
+      }
+
+      const localNameLength = buffer.readUInt16LE(localOffset + 26);
+      const localExtraLength = buffer.readUInt16LE(localOffset + 28);
+      const dataStart = localOffset + 30 + localNameLength + localExtraLength;
+      if (dataStart + compressedSize > buffer.length) {
+        throw new Error("El Excel está incompleto");
+      }
+
+      const compressed = buffer.subarray(dataStart, dataStart + compressedSize);
+      entries.set(fileName, inflateZipPayload(compressed, method));
+      offset = nameStart + fileNameLength + extraLength + commentLength;
+    }
+
+    if (entries.size) return entries;
+  }
+
+  // Fallback for simple ZIPs without a usable central directory.
+  let offset = 0;
   while (offset + 30 <= buffer.length) {
     if (buffer.readUInt32LE(offset) !== LOCAL_FILE_HEADER) break;
     const flags = buffer.readUInt16LE(offset + 6);
@@ -79,7 +139,9 @@ const readZipEntries = (buffer: Buffer) => {
     const fileNameLength = buffer.readUInt16LE(offset + 26);
     const extraLength = buffer.readUInt16LE(offset + 28);
     const nameStart = offset + 30;
-    const fileName = buffer.toString("utf8", nameStart, nameStart + fileNameLength);
+    const fileName = buffer
+      .toString("utf8", nameStart, nameStart + fileNameLength)
+      .replaceAll("\\", "/");
     const dataStart = nameStart + fileNameLength + extraLength;
 
     if (flags & 0x08 || compressedSize === 0) {
@@ -90,19 +152,91 @@ const readZipEntries = (buffer: Buffer) => {
     }
 
     const compressed = buffer.subarray(dataStart, dataStart + compressedSize);
-    const content =
-      method === 0
-        ? Buffer.from(compressed)
-        : method === 8
-          ? inflateRawSync(compressed)
-          : null;
-    if (!content) throw new Error("El Excel usa una compresión que no se puede leer");
-    entries.set(fileName.replaceAll("\\", "/"), content);
+    entries.set(fileName, inflateZipPayload(compressed, method));
     offset = dataStart + compressedSize;
   }
 
   if (!entries.size) throw new Error("El archivo no es un Excel válido");
   return entries;
+};
+
+const stripTags = (value: string) =>
+  decodeXml(
+    value
+      .replace(/<br\s*\/?>/gi, " ")
+      .replace(/<[^>]+>/g, "")
+      .replace(/\s+/g, " ")
+      .trim(),
+  );
+
+const htmlTablesToText = (html: string) => {
+  const tables = html.match(/<table\b[\s\S]*?<\/table>/gi) || [];
+  const lines: string[] = [];
+
+  for (const table of tables) {
+    const rows = table.match(/<tr\b[\s\S]*?<\/tr>/gi) || [];
+    for (const row of rows) {
+      const cells = [...row.matchAll(/<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]>/gi)].map((match) =>
+        stripTags(match[1] || ""),
+      );
+      if (cells.some((cell) => cell.trim())) lines.push(cells.join("\t"));
+    }
+  }
+
+  if (!lines.length) throw new Error("El HTML no trae una tabla de movimientos");
+  return lines.join("\n");
+};
+
+const spreadsheetMlToText = (xml: string) => {
+  const rows = xml.match(/<((?:ss:)?Row)\b[\s\S]*?<\/\1>/gi) || [];
+  const lines: string[] = [];
+
+  for (const row of rows) {
+    const values: string[] = [];
+    let nextIndex = 0;
+    for (const match of row.matchAll(
+      /<((?:ss:)?Cell)\b([^>]*)>([\s\S]*?)<\/\1>|<((?:ss:)?Cell)\b([^>]*)\/>/gi,
+    )) {
+      const attrs = `${match[2] || ""}${match[5] || ""}`;
+      const body = match[3] || "";
+      const indexMatch = attrs.match(/\b(?:ss:)?Index\s*=\s*"(\d+)"/i);
+      const index = indexMatch ? Number(indexMatch[1]) - 1 : nextIndex;
+      while (values.length < index) values.push("");
+      const data = body.match(/<((?:ss:)?Data)\b[^>]*>([\s\S]*?)<\/\1>/i);
+      values[index] = stripTags(data?.[2] || "");
+      nextIndex = index + 1;
+    }
+    if (values.some((cell) => cell.trim())) lines.push(values.join("\t"));
+  }
+
+  if (!lines.length) throw new Error("El XML de Excel no trae movimientos");
+  return lines.join("\n");
+};
+
+const bufferLooksLikeText = (buffer: Buffer) => {
+  const sample = buffer.subarray(0, Math.min(buffer.length, 2048));
+  let odd = 0;
+  for (const byte of sample) {
+    if (byte === 0) return false;
+    if (byte < 7 || (byte > 14 && byte < 32)) odd += 1;
+  }
+  return odd / sample.length < 0.1;
+};
+
+const textWorkbookToText = (buffer: Buffer) => {
+  const raw = buffer.toString("utf8").replace(/^\uFEFF/, "");
+  const lower = raw.slice(0, 2000).toLowerCase();
+  if (lower.includes("<table") || lower.includes("<html")) return htmlTablesToText(raw);
+  if (
+    lower.includes("<?xml") ||
+    lower.includes("spreadsheetml") ||
+    lower.includes("<workbook") ||
+    lower.includes("<ss:workbook")
+  ) {
+    return spreadsheetMlToText(raw);
+  }
+  if (raw.includes("\t") || raw.includes(",") || raw.includes(";")) return raw;
+  throw new Error("El archivo no es un Excel válido");
 };
 
 const readSharedStrings = (xml: string) => {
@@ -716,6 +850,9 @@ export const workbookBufferToText = (buffer: Buffer) => {
   }
   if (buffer.length >= 4 && buffer.readUInt16LE(0) === BIFF.BOF) {
     return parseBiffWorkbook(buffer);
+  }
+  if (bufferLooksLikeText(buffer)) {
+    return textWorkbookToText(buffer);
   }
   throw new Error("El archivo no es un Excel válido");
 };

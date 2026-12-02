@@ -68,8 +68,10 @@ export const POST = async (request: NextRequest) => {
   let statement;
   try {
     const text = await readStatementText(fileValue);
-    statement = parseBankStatement(text, bankParsed.data);
-    const dayReason = statementDayBlockReason(statement.header, paymentDate);
+    statement = parseBankStatement(text, bankParsed.data, { paymentDate });
+    const dayReason = statementDayBlockReason(statement.header, paymentDate, {
+      tableOnly: statement.tableOnly,
+    });
     if (dayReason) throw new Error(dayReason);
   } catch (error) {
     return NextResponse.json(
@@ -88,15 +90,30 @@ export const POST = async (request: NextRequest) => {
     );
   }
 
-  const accountMatches = accounts.filter(
-    (account) =>
-      String(account.numero_cuenta || "").replace(/\D/g, "") === statement.header.accountNumber,
-  );
-  const bankMatches = accountMatches.filter(
+  const bankAccounts = accounts.filter(
     (account) =>
       officialReceptorBank(account.receptor_bank || account.banco) === bankParsed.data,
   );
-  const account = (bankMatches.length === 1 ? bankMatches : accountMatches.length === 1 ? accountMatches : [])[0] || null;
+  const accountMatches = statement.header.accountNumber
+    ? accounts.filter(
+        (account) =>
+          String(account.numero_cuenta || "").replace(/\D/g, "") ===
+          statement.header.accountNumber,
+      )
+    : [];
+  const bankAccountMatches = accountMatches.filter(
+    (account) =>
+      officialReceptorBank(account.receptor_bank || account.banco) === bankParsed.data,
+  );
+  const account = statement.tableOnly
+    ? bankAccounts.length === 1
+      ? bankAccounts[0]
+      : null
+    : (bankAccountMatches.length === 1
+        ? bankAccountMatches[0]
+        : accountMatches.length === 1
+          ? accountMatches[0]
+          : null);
 
   const { data, error } = await session.supabase
     .from("crm_payments")
@@ -144,7 +161,11 @@ export const POST = async (request: NextRequest) => {
   if (!statement.creditCountMatches || !statement.creditTotalMatches) {
     blockReason = "Los créditos leídos no cuadran con el total del encabezado.";
   } else if (!account) {
-    blockReason = "La cuenta del documento no está en el catálogo SAE.";
+    blockReason = statement.tableOnly
+      ? bankAccounts.length > 1
+        ? `Hay ${bankAccounts.length} cuentas de ${bankParsed.data} activas en SAE. Deja una sola activa para conciliar.`
+        : `No hay una cuenta de ${bankParsed.data} activa en el catálogo SAE.`
+      : "La cuenta del documento no está en el catálogo SAE.";
   } else if (!matched.ready.length) {
     blockReason = "No hay pagos registrados para conciliar con este documento.";
   }

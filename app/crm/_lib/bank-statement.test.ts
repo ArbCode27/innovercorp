@@ -68,6 +68,37 @@ describe("parseBankStatement", () => {
     expect(statement.balanceMatches).toBe(true);
   });
 
+  it("lee Banplus cuando el archivo solo trae la tabla de movimientos", () => {
+    const document = `Fecha\tReferencia\tDescripción\tDébito\tCrédito\tSaldo
+\t\tSaldo Total\t\t\t691.573,16
+12/02/2026\t'008238772657\tPago Plus Recibido Otros Banco\t\t27.963,00\t691.573,16
+12/02/2026\t'008235131963\tPago Plus Recibido Otros Banco\t\t20.000,00\t663.610,16
+\t\tSaldo Inicial\t\t\t643.610,16
+`;
+    const statement = parseBankStatement(document, "Banplus", {
+      paymentDate: "2026-12-02",
+    });
+
+    expect(statement.tableOnly).toBe(true);
+    expect(statement.header).toMatchObject({
+      institution: "Banplus",
+      accountNumber: "",
+      periodFrom: "2026-12-02",
+      periodTo: "2026-12-02",
+      creditCount: 2,
+      creditTotal: 47963,
+      openingBalance: 643610.16,
+      closingBalance: 691573.16,
+    });
+    expect(statement.credits.map((movement) => movement.reference)).toEqual([
+      "008238772657",
+      "008235131963",
+    ]);
+    expect(statement.credits.every((movement) => movement.date === "2026-12-02")).toBe(
+      true,
+    );
+  });
+
   it("lee Banplus con saldo, apóstrofo en la referencia y filas resumen", () => {
     const document = `Institución: Banplus Banco Comercial
 Número de Cuenta: 0174011111119999
@@ -166,6 +197,13 @@ describe("día del estado de cuenta", () => {
 
   it("acepta el archivo cuando el día elegido es el del reporte", () => {
     expect(statementDayBlockReason(header, "2026-11-30")).toBeNull();
+    expect(
+      statementDayBlockReason(
+        { periodFrom: "2026-12-02", periodTo: "2026-12-02" },
+        "2026-12-02",
+        { tableOnly: true },
+      ),
+    ).toBeNull();
   });
 
   it("rechaza un archivo de otro día o de varios días", () => {

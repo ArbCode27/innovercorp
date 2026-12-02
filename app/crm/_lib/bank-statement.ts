@@ -33,6 +33,8 @@ export type ParsedBankStatement = {
   creditCountMatches: boolean;
   creditTotalMatches: boolean;
   balanceMatches: boolean;
+  /** True when the file only has the movements table (Banplus export). */
+  tableOnly: boolean;
 };
 
 export type StatementCandidate = {
@@ -295,15 +297,104 @@ const cellAmount = (cells: string[], index: number | undefined) => {
   return parsed == null ? 0 : parsed;
 };
 
+const findMovementsTable = (lines: string[]) => {
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index] || "";
+    const delimiter = detectDelimiter(line);
+    const cells = splitRow(line, delimiter);
+    const columns = columnIndexes(cells);
+    if (columns.has("reference") && columns.has("credit")) {
+      return {
+        tableStart: index,
+        delimiter,
+        columns,
+        tableWidth: Math.max(...columns.values()) + 1,
+      };
+    }
+  }
+  return null;
+};
+
+const readMovements = (
+  lines: string[],
+  table: {
+    tableStart: number;
+    delimiter: RowDelimiter;
+    columns: Map<StatementColumn, number>;
+    tableWidth: number;
+  },
+  options?: { forceDate?: string | null; skipAmbiguousDates?: boolean },
+) => {
+  const movements: StatementMovement[] = [];
+  let openingBalance: number | null = null;
+  let closingBalance: number | null = null;
+
+  for (const line of lines.slice(table.tableStart + 1)) {
+    const cells = alignMovementCells(
+      splitRow(line, table.delimiter),
+      table.columns,
+      table.tableWidth,
+    );
+    const description = String(cells[table.columns.get("description") ?? -1] || "").trim();
+    const balanceValue =
+      cellAmount(cells, table.columns.get("balance")) ||
+      [...cells]
+        .reverse()
+        .map((cell) => parseStatementMoney(cell))
+        .find((value): value is number => value != null) ||
+      0;
+    const summaryCell = cells.find((cell) => isSummaryText(cell)) || "";
+    const summaryKey = fold(summaryCell || description);
+
+    if (summaryKey === "saldoinicial") {
+      if (balanceValue > 0) openingBalance = balanceValue;
+      continue;
+    }
+    if (summaryKey === "saldototal" || summaryKey === "saldofinal") {
+      if (balanceValue > 0) closingBalance = balanceValue;
+      continue;
+    }
+    if (summaryKey && SUMMARY_LABELS.has(summaryKey)) continue;
+
+    const reference = normalizeReference(
+      String(cells[table.columns.get("reference") ?? -1] || ""),
+    );
+    if (
+      !reference ||
+      fold(reference) === "referencia" ||
+      isSummaryText(reference) ||
+      isSummaryText(description)
+    ) {
+      continue;
+    }
+
+    const rawDate = cells[table.columns.get("date") ?? -1] || "";
+    const parsedDate = options?.skipAmbiguousDates ? null : toIsoDate(rawDate);
+    movements.push({
+      date: options?.forceDate || parsedDate,
+      reference,
+      description,
+      debit: cellAmount(cells, table.columns.get("debit")),
+      credit: cellAmount(cells, table.columns.get("credit")),
+    });
+  }
+
+  return { movements, openingBalance, closingBalance };
+};
+
 export const parseBankStatement = (
   documentText: string,
   bank: StatementBank,
+  options?: { paymentDate?: string },
 ): ParsedBankStatement => {
   const lines = documentText
     .replace(/^\uFEFF/, "")
     .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
+    .map((line) => line.replace(/\s+$/g, ""))
+    .filter((line) => line.trim());
+
+  const table = findMovementsTable(lines);
+  if (!table) throw new Error("El documento no trae la tabla de movimientos");
 
   const institution = readLabeledValue(lines, ["institucion"]);
   const accountRaw = readLabeledValue(lines, [
@@ -317,106 +408,117 @@ export const parseBankStatement = (
   const debitsRaw = readLabeledValue(lines, ["totaldebitos", "totaldeegresos"]);
   const closingRaw = readLabeledValue(lines, ["saldofinal"]);
 
-  if (!institution) throw new Error("El documento no trae la institución");
-  if (!institutionMatchesBank(institution, bank)) {
-    throw new Error(`El documento no corresponde a ${bank}`);
-  }
-
-  const accountNumber = String(accountRaw || "").replace(/\D/g, "");
-  if (accountNumber.length < 10) {
-    throw new Error("El documento no trae un número de cuenta válido");
-  }
-
-  const periodMatch = String(periodRaw || "").match(
-    /(\d{2}\/\d{2}\/\d{4})\s+al\s+(\d{2}\/\d{2}\/\d{4})/i,
+  const hasLabeledHeader = Boolean(
+    institution &&
+      accountRaw &&
+      periodRaw &&
+      openingRaw &&
+      creditsRaw &&
+      debitsRaw &&
+      closingRaw,
   );
-  const periodFrom = toIsoDate(periodMatch?.[1] || "");
-  const periodTo = toIsoDate(periodMatch?.[2] || "");
-  if (!periodFrom || !periodTo || periodFrom > periodTo) {
-    throw new Error("El período del reporte no es válido");
-  }
 
-  const openingBalance = firstMoney(openingRaw || "");
-  const closingBalance = firstMoney(closingRaw || "");
-  const credits = amountAndCount(creditsRaw || "");
-  const debits = amountAndCount(debitsRaw || "");
-  if (openingBalance == null || closingBalance == null || !credits || !debits) {
-    throw new Error("El documento no trae los saldos o los totales de operaciones");
-  }
-
-  let tableStart = -1;
-  let delimiter: RowDelimiter = "tab";
-  let columns = new Map<StatementColumn, number>();
-  let tableWidth = 0;
-
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index] || "";
-    const nextDelimiter = detectDelimiter(line);
-    const cells = splitRow(line, nextDelimiter);
-    const nextColumns = columnIndexes(cells);
-    if (nextColumns.has("reference") && nextColumns.has("credit")) {
-      tableStart = index;
-      delimiter = nextDelimiter;
-      columns = nextColumns;
-      tableWidth = Math.max(...nextColumns.values()) + 1;
-      break;
-    }
-  }
-
-  if (tableStart < 0) {
-    throw new Error("El documento no trae la tabla de movimientos");
-  }
-
-  const movements: StatementMovement[] = [];
-  for (const line of lines.slice(tableStart + 1)) {
-    const cells = alignMovementCells(splitRow(line, delimiter), columns, tableWidth);
-    if (cells.some((cell) => isSummaryText(cell))) continue;
-
-    const reference = normalizeReference(String(cells[columns.get("reference") ?? -1] || ""));
-    const description = String(cells[columns.get("description") ?? -1] || "").trim();
-    if (
-      !reference ||
-      fold(reference) === "referencia" ||
-      isSummaryText(reference) ||
-      isSummaryText(description)
-    ) {
-      continue;
+  if (hasLabeledHeader) {
+    if (!institutionMatchesBank(institution || "", bank)) {
+      throw new Error(`El documento no corresponde a ${bank}`);
     }
 
-    movements.push({
-      date: toIsoDate(cells[columns.get("date") ?? -1] || ""),
-      reference,
-      description,
-      debit: cellAmount(cells, columns.get("debit")),
-      credit: cellAmount(cells, columns.get("credit")),
-    });
+    const accountNumber = String(accountRaw || "").replace(/\D/g, "");
+    if (accountNumber.length < 10) {
+      throw new Error("El documento no trae un número de cuenta válido");
+    }
+
+    const periodMatch = String(periodRaw || "").match(
+      /(\d{2}\/\d{2}\/\d{4})\s+al\s+(\d{2}\/\d{2}\/\d{4})/i,
+    );
+    const periodFrom = toIsoDate(periodMatch?.[1] || "");
+    const periodTo = toIsoDate(periodMatch?.[2] || "");
+    if (!periodFrom || !periodTo || periodFrom > periodTo) {
+      throw new Error("El período del reporte no es válido");
+    }
+
+    const openingBalance = firstMoney(openingRaw || "");
+    const closingBalance = firstMoney(closingRaw || "");
+    const credits = amountAndCount(creditsRaw || "");
+    const debits = amountAndCount(debitsRaw || "");
+    if (openingBalance == null || closingBalance == null || !credits || !debits) {
+      throw new Error("El documento no trae los saldos o los totales de operaciones");
+    }
+
+    const { movements } = readMovements(lines, table);
+    const creditMovements = movements.filter((movement) => movement.credit > 0);
+    const creditSum = roundMoney(
+      creditMovements.reduce((total, movement) => total + movement.credit, 0),
+    );
+    const net = roundMoney(openingBalance + credits.amount - debits.amount);
+
+    return {
+      bank,
+      header: {
+        institution: institution || bank,
+        accountNumber,
+        periodFrom,
+        periodTo,
+        openingBalance,
+        creditTotal: credits.amount,
+        creditCount: credits.count,
+        debitTotal: debits.amount,
+        debitCount: debits.count,
+        closingBalance,
+      },
+      movements,
+      credits: creditMovements,
+      creditCountMatches: creditMovements.length === credits.count,
+      creditTotalMatches: Math.abs(creditSum - credits.amount) <= MONEY_TOLERANCE,
+      balanceMatches: Math.abs(net - closingBalance) <= MONEY_TOLERANCE,
+      tableOnly: false,
+    };
   }
 
+  const paymentDate = options?.paymentDate?.trim() || "";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(paymentDate)) {
+    throw new Error("Elige el día de los pagos para este estado de cuenta");
+  }
+
+  const { movements, openingBalance, closingBalance } = readMovements(lines, table, {
+    forceDate: paymentDate,
+    skipAmbiguousDates: true,
+  });
   const creditMovements = movements.filter((movement) => movement.credit > 0);
-  const creditSum = roundMoney(
+  const debitMovements = movements.filter((movement) => movement.debit > 0);
+  const creditTotal = roundMoney(
     creditMovements.reduce((total, movement) => total + movement.credit, 0),
   );
-  const net = roundMoney(openingBalance + credits.amount - debits.amount);
+  const debitTotal = roundMoney(
+    debitMovements.reduce((total, movement) => total + movement.debit, 0),
+  );
+  const open = openingBalance ?? 0;
+  const close = closingBalance ?? roundMoney(open + creditTotal - debitTotal);
+  const net = roundMoney(open + creditTotal - debitTotal);
 
   return {
     bank,
     header: {
-      institution,
-      accountNumber,
-      periodFrom,
-      periodTo,
-      openingBalance,
-      creditTotal: credits.amount,
-      creditCount: credits.count,
-      debitTotal: debits.amount,
-      debitCount: debits.count,
-      closingBalance,
+      institution: bank,
+      accountNumber: "",
+      periodFrom: paymentDate,
+      periodTo: paymentDate,
+      openingBalance: open,
+      creditTotal,
+      creditCount: creditMovements.length,
+      debitTotal,
+      debitCount: debitMovements.length,
+      closingBalance: close,
     },
     movements,
     credits: creditMovements,
-    creditCountMatches: creditMovements.length === credits.count,
-    creditTotalMatches: Math.abs(creditSum - credits.amount) <= MONEY_TOLERANCE,
-    balanceMatches: Math.abs(net - closingBalance) <= MONEY_TOLERANCE,
+    creditCountMatches: true,
+    creditTotalMatches: true,
+    balanceMatches:
+      openingBalance == null || closingBalance == null
+        ? true
+        : Math.abs(net - close) <= MONEY_TOLERANCE,
+    tableOnly: true,
   };
 };
 
@@ -429,8 +531,14 @@ export const formatStatementDay = (iso: string) => {
 export const statementDayBlockReason = (
   header: Pick<StatementHeader, "periodFrom" | "periodTo">,
   day: string,
+  options?: { tableOnly?: boolean },
 ) => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return "Elige el día de los pagos";
+  if (options?.tableOnly) {
+    return header.periodFrom === day && header.periodTo === day
+      ? null
+      : "El día elegido no coincide con el del análisis";
+  }
   if (header.periodFrom !== header.periodTo) return "El archivo no es de un solo día.";
   if (header.periodFrom !== day) {
     return `El archivo es del ${formatStatementDay(header.periodFrom)} y el día elegido es el ${formatStatementDay(day)}.`;

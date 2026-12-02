@@ -143,9 +143,9 @@ export const BankStatementReconcileDialog = ({
         <DialogHeader>
           <DialogTitle>Conciliar con estado de cuenta</DialogTitle>
           <DialogDescription>
-            Elige el banco, el día del archivo y súbelo. Solo se cruzan los pagos de ese día.
-            En Banplus también viene el saldo, la referencia puede empezar con apóstrofo y las
-            filas Saldo Inicial y Saldo Total no se cruzan.
+            Elige el banco, el día del archivo y súbelo (.xls, .xlsx o CSV). Solo se cruzan los
+            pagos de ese día. Banplus puede venir solo con la tabla de movimientos; la cuenta se
+            toma del catálogo SAE. Las filas Saldo Inicial y Saldo Total no se cruzan.
           </DialogDescription>
         </DialogHeader>
 
