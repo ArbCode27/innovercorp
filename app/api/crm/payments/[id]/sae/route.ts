@@ -126,7 +126,14 @@ export const POST = async (
   if (!result.ok) {
     const status = result.error === SAE_ACCOUNT_NOT_IN_CATALOG_MESSAGE ? 400 : 200;
     return NextResponse.json(
-      { ok: false, error: result.error, payment: presented },
+      {
+        ok: false,
+        error: result.error,
+        payment: presented,
+        sae_raw: result.detail?.sae_raw || null,
+        reason_code: result.detail?.reason_code || null,
+        request: result.detail?.request || null,
+      },
       { status },
     );
   }

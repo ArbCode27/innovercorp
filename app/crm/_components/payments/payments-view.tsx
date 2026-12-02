@@ -32,8 +32,10 @@ import {
 } from "@/lib/sae/contract";
 import type { StatementPreview } from "../../_lib/bank-statement";
 import {
+  formatSaeReconcileErrorDetail,
   isPaymentReadyToReconcile,
   postSaeReconcile,
+  SaeReconcileClientError,
 } from "../../_lib/reconcile-payment";
 import { BankStatementReconcileDialog } from "./bank-statement-reconcile-dialog";
 import {
@@ -567,6 +569,7 @@ export const PaymentsView = ({
           bank: job.bank,
           status: "pending",
           message: null,
+          detail: null,
         })),
       );
       setProgressRunning(true);
@@ -581,7 +584,9 @@ export const PaymentsView = ({
         if (showProgress) {
           setProgressItems((current) =>
             current.map((item) =>
-              item.id === job.id ? { ...item, status: "running", message: null } : item,
+              item.id === job.id
+                ? { ...item, status: "running", message: null, detail: null }
+                : item,
             ),
           );
         }
@@ -599,34 +604,34 @@ export const PaymentsView = ({
                 item.id === job.id
                   ? {
                       ...item,
-                      status: reconciled.alreadyInSae ? "already" : "ok",
-                      message: reconciled.alreadyInSae
-                        ? "Ya estaba registrada en SAE"
-                        : null,
+                      status: "ok",
+                      message: null,
+                      detail: null,
                     }
                   : item,
               ),
             );
           } else {
-            toast.success(
-              reconciled.alreadyInSae
-                ? `Pago de ${formatPaymentField(job.clientName)} ya estaba en SAE`
-                : `Pago de ${formatPaymentField(job.clientName)} conciliado`,
-            );
+            toast.success(`Pago de ${formatPaymentField(job.clientName)} conciliado`);
           }
         } catch (reconcileError) {
           const message =
-            reconcileError instanceof Error
+            reconcileError instanceof SaeReconcileClientError
               ? reconcileError.message
-              : "No se pudo conciliar en SAE";
+              : reconcileError instanceof Error
+                ? reconcileError.message
+                : "No se pudo conciliar en SAE";
+          const detail = formatSaeReconcileErrorDetail(reconcileError);
           if (showProgress) {
             setProgressItems((current) =>
               current.map((item) =>
-                item.id === job.id ? { ...item, status: "error", message } : item,
+                item.id === job.id
+                  ? { ...item, status: "error", message, detail }
+                  : item,
               ),
             );
           } else {
-            toast.error(message);
+            toast.error(detail);
           }
         }
       }
@@ -658,17 +663,11 @@ export const PaymentsView = ({
       const approved = await handlePaymentAction(payment.id, "approve", { quiet: true });
       if (!approved) return;
       toast.success(
-        reconciled.alreadyInSae
-          ? `Pago de ${formatPaymentField(payment.client_name)} ya estaba en SAE y fue aprobado`
-          : `Pago de ${formatPaymentField(payment.client_name)} conciliado y aprobado`,
+        `Pago de ${formatPaymentField(payment.client_name)} conciliado y aprobado`,
       );
       setApproveAccountPayment(null);
     } catch (reconcileError) {
-      const message =
-        reconcileError instanceof Error
-          ? reconcileError.message
-          : "No se pudo conciliar en SAE";
-      toast.error(message);
+      toast.error(formatSaeReconcileErrorDetail(reconcileError));
     } finally {
       reconcilingRef.current = false;
       setUpdatingId(null);

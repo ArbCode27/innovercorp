@@ -20,6 +20,64 @@ export type SaeReconcileClientResult = {
   alreadyInSae: boolean;
 };
 
+export type SaeReconcileRequestSnapshot = {
+  id_contrato: string | null;
+  id_cuba: string | null;
+  monto: number | null;
+  referencia: string | null;
+  fecha: string | null;
+  cambio: string | null;
+};
+
+export class SaeReconcileClientError extends Error {
+  readonly saeRaw: string | null;
+  readonly reasonCode: string | null;
+  readonly request: SaeReconcileRequestSnapshot | null;
+
+  constructor(input: {
+    message: string;
+    saeRaw?: string | null;
+    reasonCode?: string | null;
+    request?: SaeReconcileRequestSnapshot | null;
+  }) {
+    super(input.message);
+    this.name = "SaeReconcileClientError";
+    this.saeRaw = input.saeRaw || null;
+    this.reasonCode = input.reasonCode || null;
+    this.request = input.request || null;
+  }
+}
+
+export const formatSaeReconcileErrorDetail = (error: unknown) => {
+  if (!(error instanceof SaeReconcileClientError)) {
+    return error instanceof Error ? error.message : "No se pudo conciliar en SAE";
+  }
+
+  const lines = [error.message];
+  if (error.saeRaw && error.saeRaw !== error.message) {
+    lines.push(`SAE: ${error.saeRaw}`);
+  }
+  if (error.reasonCode) {
+    lines.push(`Código: ${error.reasonCode}`);
+  }
+  if (error.request) {
+    const { referencia, monto, fecha, id_cuba, cambio, id_contrato } = error.request;
+    lines.push(
+      [
+        referencia ? `ref ${referencia}` : null,
+        monto != null ? `monto ${monto}` : null,
+        fecha ? `fecha ${fecha}` : null,
+        cambio ? `cambio ${cambio}` : null,
+        id_cuba ? `id_cuba ${id_cuba}` : null,
+        id_contrato ? `contrato ${id_contrato}` : null,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    );
+  }
+  return lines.filter(Boolean).join("\n");
+};
+
 export const postSaeReconcile = async (input: {
   paymentId: string;
   agentId: number;
@@ -39,10 +97,18 @@ export const postSaeReconcile = async (input: {
     error?: string;
     payment?: CrmPayment;
     already_in_sae?: boolean;
+    sae_raw?: string | null;
+    reason_code?: string | null;
+    request?: SaeReconcileRequestSnapshot | null;
   };
 
   if (!response.ok || payload.ok === false || !payload.payment) {
-    throw new Error(payload.error || "No se pudo conciliar en SAE");
+    throw new SaeReconcileClientError({
+      message: payload.error || "No se pudo conciliar en SAE",
+      saeRaw: payload.sae_raw,
+      reasonCode: payload.reason_code,
+      request: payload.request,
+    });
   }
 
   return {

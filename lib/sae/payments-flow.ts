@@ -32,11 +32,25 @@ import { explainSaePaymentError } from "./errors";
 import { postSaePayment, searchSaeAbonados, type SaeCredentials } from "./http";
 import { listActiveSaeAccounts, loadSaeChannelAccounts, readStoredResult } from "./store";
 
+export type SaePaymentErrorDetail = {
+  sae_raw: string | null;
+  reason_code: string | null;
+  request: {
+    id_contrato: string | null;
+    id_cuba: string | null;
+    monto: number | null;
+    referencia: string | null;
+    fecha: string | null;
+    cambio: string | null;
+  } | null;
+};
+
 type SaePaymentResult = {
   ok: boolean;
   payment: CrmPayment;
   error: string | null;
   alreadyInSae?: boolean;
+  detail?: SaePaymentErrorDetail | null;
 };
 
 const blockedStatus = (status: string | null | undefined) =>
@@ -80,15 +94,22 @@ const failure = async (
   errorKey: "sae_registro_error" | "sae_conciliado_error",
   message: string,
   extra: Record<string, unknown> = {},
+  detail: SaePaymentErrorDetail | null = null,
 ): Promise<SaePaymentResult> => {
   const now = new Date().toISOString();
   const updated = await saveMetadata(supabase, payment, {
     sae_stage: stage,
     [errorKey]: message,
     ...(errorKey === "sae_registro_error" ? { sae_registro_attempt_at: now } : {}),
+    ...(detail?.sae_raw
+      ? {
+          [`${errorKey}_sae_raw`]: detail.sae_raw,
+          [`${errorKey}_reason_code`]: detail.reason_code,
+        }
+      : {}),
     ...extra,
   });
-  return { ok: false, payment: updated, error: message };
+  return { ok: false, payment: updated, error: message, detail };
 };
 
 const phoneFrom = (payment: CrmPayment) => {
@@ -504,15 +525,23 @@ export const reconcilePaymentInSae = async (input: {
     const raw =
       error instanceof Error ? error.message : "La facturación rechazó la conciliación";
     const explained = explainSaePaymentError(raw, "conciliados");
-    console.warn("[SAE] conciliar_failed", {
-      payment_id: payment.id,
-      referencia,
-      id_cuba: account.id_cuba,
-      monto,
-      fecha,
-      cambio: body.cambio,
+    const detail: SaePaymentErrorDetail = {
       sae_raw: explained.raw || raw,
       reason_code: explained.code,
+      request: {
+        id_contrato: contractId,
+        id_cuba: account.id_cuba,
+        monto,
+        referencia,
+        fecha,
+        cambio: String(body.cambio || ""),
+      },
+    };
+    console.warn("[SAE] conciliar_failed", {
+      payment_id: payment.id,
+      ...detail.request,
+      sae_raw: detail.sae_raw,
+      reason_code: detail.reason_code,
       message: explained.message,
     });
 
@@ -522,6 +551,8 @@ export const reconcilePaymentInSae = async (input: {
       "error",
       "sae_conciliado_error",
       explained.message,
+      {},
+      detail,
     );
   }
 };
