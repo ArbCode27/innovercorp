@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Card } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Table,
   TableBody,
@@ -46,6 +47,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { isPaymentReadyToReconcile } from "../../_lib/reconcile-payment";
 import { SaePaymentActions } from "./sae-payment-actions";
 import { ClientOriginBadge } from "../shared/client-origin-badge";
 import type { Client } from "../../_lib/types";
@@ -61,6 +63,9 @@ interface PaymentsTableProps {
   agentId?: number | null;
   onSaePaymentUpdated?: (payment: CrmPayment) => void;
   clientsById?: Map<number, Client>;
+  selectedIds?: string[];
+  onTogglePayment?: (paymentId: string, checked: boolean) => void;
+  onTogglePage?: (paymentIds: string[], checked: boolean) => void;
 }
 
 const PaymentValue = ({
@@ -91,6 +96,9 @@ export const PaymentsTable = ({
   agentId = null,
   onSaePaymentUpdated,
   clientsById,
+  selectedIds = [],
+  onTogglePayment,
+  onTogglePage,
 }: PaymentsTableProps) => {
   const [paymentForManualApproval, setPaymentForManualApproval] =
     useState<CrmPayment | null>(null);
@@ -105,6 +113,18 @@ export const PaymentsTable = ({
     setPaymentForManualApproval(null);
     onApproveManual(paymentId);
   };
+
+  const eligibleIds = payments
+    .filter(isPaymentReadyToReconcile)
+    .map((payment) => payment.id);
+  const selectedOnPage = eligibleIds.filter((id) => selectedIds.includes(id));
+  const allEligibleSelected =
+    eligibleIds.length > 0 && selectedOnPage.length === eligibleIds.length;
+  const pageSelection = allEligibleSelected
+    ? true
+    : selectedOnPage.length > 0
+      ? "indeterminate"
+      : false;
 
   if (!payments.length) {
     return (
@@ -121,9 +141,19 @@ export const PaymentsTable = ({
   return (
     <Card className="overflow-hidden py-0">
       <div className="overflow-x-auto">
-        <Table className="min-w-[1460px]">
+        <Table className="min-w-[1520px]">
           <TableHeader>
             <TableRow className={`${CRM_SURFACES.border} hover:bg-transparent`}>
+              <TableHead className="w-10">
+                <Checkbox
+                  checked={pageSelection}
+                  disabled={!eligibleIds.length || !onTogglePage}
+                  onCheckedChange={(checked) =>
+                    onTogglePage?.(eligibleIds, checked === true)
+                  }
+                  aria-label="Seleccionar pagos registrados de esta página"
+                />
+              </TableHead>
               <TableHead className={CRM_SURFACES.textMuted}>Fecha</TableHead>
               <TableHead className={CRM_SURFACES.textMuted}>Cliente</TableHead>
               <TableHead className={CRM_SURFACES.textMuted}>Cédula</TableHead>
@@ -140,13 +170,13 @@ export const PaymentsTable = ({
           </TableHeader>
           <TableBody>
             {payments.map((payment) => {
-              const isUpdating = updatingId === payment.id;
+              const isUpdating = updatingId === payment.id || updatingId === "batch";
               const clientName = formatPaymentField(payment.client_name);
               const canReject = canRejectPayment(payment);
               const canApprove = isPaymentReadyForApproval(payment);
               const canApproveManual = isPaymentReadyForManualApproval(payment);
               const approveHint = canApprove
-                ? `Aprobar pago de ${clientName}`
+                ? `Aprobar y conciliar pago de ${clientName}`
                 : "Faltan datos para aprobar este comprobante";
               const manualApproveHint = canApproveManual
                 ? `Aprobar pago de ${clientName} en el CRM`
@@ -163,11 +193,29 @@ export const PaymentsTable = ({
               );
               const planLabel = formatPlanAmountLabel(payment.plan_amount);
               const approvedAt = getPaymentApprovedAt(payment);
+              const canReconcile = isPaymentReadyToReconcile(payment);
+              const isSelected = selectedIds.includes(payment.id);
 
               return (
                 <TableRow
                   key={payment.id}
-                  className={`${CRM_SURFACES.border} ${CRM_SURFACES.hover}`}>
+                  className={`${CRM_SURFACES.border} ${CRM_SURFACES.hover} ${
+                    isSelected ? "bg-emerald-500/5" : ""
+                  }`}>
+                  <TableCell>
+                    <Checkbox
+                      checked={isSelected}
+                      disabled={!canReconcile || !onTogglePayment}
+                      onCheckedChange={(checked) =>
+                        onTogglePayment?.(payment.id, checked === true)
+                      }
+                      aria-label={
+                        canReconcile
+                          ? `Seleccionar pago de ${clientName} para conciliar`
+                          : `El pago de ${clientName} no está listo para conciliar`
+                      }
+                    />
+                  </TableCell>
                   <TableCell>
                     <div className={CRM_SURFACES.textPrimary}>
                       {formatPaymentDate(payment.payment_date)}
@@ -416,9 +464,9 @@ export const PaymentsTable = ({
                     )}
                   </div>
                 </div>
-                <p className="text-xs text-amber-600 dark:text-amber-400">
-                  El pago queda aprobado en el CRM. El reporte a SAE sigue su
-                  propio registro y la conciliación se hace desde la tabla.
+                  <p className="text-xs text-amber-600 dark:text-amber-400">
+                  El pago queda aprobado solo en el CRM. Para conciliarlo en SAE
+                  usa Aprobar, la selección de la tabla o el estado de cuenta.
                 </p>
               </div>
             </AlertDialogDescription>

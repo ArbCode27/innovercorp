@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, useTransition } from "react";
-import { FileSpreadsheet, HandCoins, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { FileSpreadsheet, HandCoins, Landmark, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { CRM_SURFACES } from "../../_lib/crm-theme";
 import type {
@@ -14,10 +14,29 @@ import { formatPaymentField, normalizeReceptorBank } from "../../_lib/payments";
 import { roundMoney } from "../../_lib/payment-amount-compare";
 import type { Agent, Client } from "../../_lib/types";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { LoadingState } from "../shared/loading-state";
 import { PaymentsBankCards } from "./payments-bank-cards";
 import { PaymentsExportDialog } from "./payments-export-dialog";
 import { readSaePaymentSnapshot, type SaeStage } from "@/lib/sae/contract";
+import type { StatementPreview } from "../../_lib/bank-statement";
+import {
+  isPaymentReadyToReconcile,
+  postSaeReconcile,
+} from "../../_lib/reconcile-payment";
+import { BankStatementReconcileDialog } from "./bank-statement-reconcile-dialog";
+import {
+  ReconcileProgressDialog,
+  type ReconcileProgressItem,
+} from "./reconcile-progress-dialog";
+import { SaeAccountSelect } from "./sae-account-select";
 import { CreatePaymentDialog } from "./create-payment-dialog";
 import { EditPaymentDialog } from "./edit-payment-dialog";
 import {
@@ -102,6 +121,15 @@ export const PaymentsView = ({
   const [isExportDialogOpen, setIsExportDialogOpen] = useState(false);
   const [isCreatePaymentOpen, setIsCreatePaymentOpen] = useState(false);
   const [editingPayment, setEditingPayment] = useState<CrmPayment | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [isStatementOpen, setIsStatementOpen] = useState(false);
+  const [isReconciling, setIsReconciling] = useState(false);
+  const [progressOpen, setProgressOpen] = useState(false);
+  const [progressRunning, setProgressRunning] = useState(false);
+  const [progressItems, setProgressItems] = useState<ReconcileProgressItem[]>([]);
+  const [approveAccountPayment, setApproveAccountPayment] = useState<CrmPayment | null>(null);
+  const [approveAccountId, setApproveAccountId] = useState("");
+  const reconcilingRef = useRef(false);
   const [, startTransition] = useTransition();
 
   const handlePaymentCreated = (newPayment: CrmPayment) => {
@@ -141,6 +169,10 @@ export const PaymentsView = ({
 
     return () => window.clearTimeout(timeoutId);
   }, [searchTerm]);
+
+  useEffect(() => {
+    setSelectedIds([]);
+  }, [page, debouncedSearch, dateRange.from, dateRange.to, dateType, status, saeStage, bank]);
 
   const loadPayments = useCallback(
     async (mode: "initial" | "refresh" = "initial") => {
@@ -334,17 +366,18 @@ export const PaymentsView = ({
   const handlePaymentAction = async (
     paymentId: string,
     action: "approve" | "reject" | "approve_manual",
+    options?: { quiet?: boolean },
   ) => {
     if (!currentAgent?.id) {
       setError("Debes iniciar sesión como asesor para gestionar pagos");
       toast.error("Sesión de asesor requerida");
-      return;
+      return false;
     }
 
     const paymentBeforeAction = payments.find((item) => item.id === paymentId);
     if (!paymentBeforeAction) {
       toast.error("No se encontró el pago en la lista");
-      return;
+      return false;
     }
 
     const snapshot = {
@@ -462,6 +495,8 @@ export const PaymentsView = ({
         }
       }
 
+      if (options?.quiet) return true;
+
       if (action === "approve_manual") {
         toast.success(
           `Pago de ${formatPaymentField(nextPayment.client_name)} aprobado en el CRM`,
@@ -477,6 +512,7 @@ export const PaymentsView = ({
             : "Pago rechazado",
         );
       }
+      return true;
     } catch (updateError) {
       startTransition(() => {
         setPayments(snapshot.payments);
@@ -490,13 +526,10 @@ export const PaymentsView = ({
           : "No se pudo actualizar el estado";
       setError(message);
       toast.error(message);
+      return false;
     } finally {
       setUpdatingId(null);
     }
-  };
-
-  const handleApprove = (paymentId: string) => {
-    void handlePaymentAction(paymentId, "approve");
   };
 
   const handleApproveManual = (paymentId: string) => {
@@ -505,6 +538,195 @@ export const PaymentsView = ({
 
   const handleReject = (paymentId: string) => {
     void handlePaymentAction(paymentId, "reject");
+  };
+
+  const runReconcileBatch = async (
+    jobs: Array<{
+      id: string;
+      idCuba: string;
+      clientName: string;
+      reference: string;
+      bank: string;
+    }>,
+  ) => {
+    if (!currentAgent?.id || reconcilingRef.current || !jobs.length) return;
+    const showProgress = jobs.length >= 2;
+    reconcilingRef.current = true;
+    setIsReconciling(true);
+    if (showProgress) {
+      setUpdatingId("batch");
+      setProgressItems(
+        jobs.map((job) => ({
+          id: job.id,
+          clientName: job.clientName,
+          reference: job.reference,
+          bank: job.bank,
+          status: "pending",
+          message: null,
+        })),
+      );
+      setProgressRunning(true);
+      setProgressOpen(true);
+    } else {
+      setUpdatingId(jobs[0]?.id || null);
+    }
+
+    const succeeded = new Set<string>();
+    try {
+      for (const job of jobs) {
+        if (showProgress) {
+          setProgressItems((current) =>
+            current.map((item) =>
+              item.id === job.id ? { ...item, status: "running", message: null } : item,
+            ),
+          );
+        }
+        try {
+          const reconciled = await postSaeReconcile({
+            paymentId: job.id,
+            agentId: currentAgent.id,
+            idCuba: job.idCuba,
+          });
+          handleSaePaymentUpdated(reconciled);
+          succeeded.add(job.id);
+          if (showProgress) {
+            setProgressItems((current) =>
+              current.map((item) =>
+                item.id === job.id ? { ...item, status: "ok", message: null } : item,
+              ),
+            );
+          } else {
+            toast.success(`Pago de ${formatPaymentField(job.clientName)} conciliado`);
+          }
+        } catch (reconcileError) {
+          const message =
+            reconcileError instanceof Error
+              ? reconcileError.message
+              : "No se pudo conciliar en SAE";
+          if (showProgress) {
+            setProgressItems((current) =>
+              current.map((item) =>
+                item.id === job.id ? { ...item, status: "error", message } : item,
+              ),
+            );
+          } else {
+            toast.error(message);
+          }
+        }
+      }
+    } finally {
+      setSelectedIds((current) => current.filter((id) => !succeeded.has(id)));
+      setProgressRunning(false);
+      setIsReconciling(false);
+      reconcilingRef.current = false;
+      setUpdatingId(null);
+    }
+  };
+
+  const finishApprove = async (payment: CrmPayment, idCuba: string) => {
+    if (!currentAgent?.id) {
+      toast.error("Sesión de asesor requerida");
+      return;
+    }
+    if (reconcilingRef.current) return;
+
+    reconcilingRef.current = true;
+    setUpdatingId(payment.id);
+    try {
+      await postSaeReconcile({
+        paymentId: payment.id,
+        agentId: currentAgent.id,
+        idCuba,
+      });
+      const approved = await handlePaymentAction(payment.id, "approve", { quiet: true });
+      if (!approved) return;
+      toast.success(
+        `Pago de ${formatPaymentField(payment.client_name)} conciliado y aprobado`,
+      );
+      setApproveAccountPayment(null);
+    } catch (reconcileError) {
+      const message =
+        reconcileError instanceof Error
+          ? reconcileError.message
+          : "No se pudo conciliar en SAE";
+      toast.error(message);
+    } finally {
+      reconcilingRef.current = false;
+      setUpdatingId(null);
+    }
+  };
+
+  const handleApprove = (paymentId: string) => {
+    if (!currentAgent?.id) {
+      toast.error("Sesión de asesor requerida");
+      return;
+    }
+    const payment = payments.find((item) => item.id === paymentId);
+    if (!payment) {
+      toast.error("No se encontró el pago en la lista");
+      return;
+    }
+
+    const snapshot = readSaePaymentSnapshot(payment.receipt_metadata);
+    if (snapshot.conciliado_at) {
+      void handlePaymentAction(paymentId, "approve");
+      return;
+    }
+    if (!snapshot.id_cuba) {
+      setApproveAccountId("");
+      setApproveAccountPayment(payment);
+      return;
+    }
+    void finishApprove(payment, snapshot.id_cuba);
+  };
+
+  const handleTogglePayment = (paymentId: string, checked: boolean) => {
+    setSelectedIds((current) => {
+      if (checked) return current.includes(paymentId) ? current : [...current, paymentId];
+      return current.filter((id) => id !== paymentId);
+    });
+  };
+
+  const handleTogglePage = (paymentIds: string[], checked: boolean) => {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      for (const id of paymentIds) {
+        if (checked) next.add(id);
+        else next.delete(id);
+      }
+      return [...next];
+    });
+  };
+
+  const handleReconcileSelected = () => {
+    const jobs = payments
+      .filter((payment) => selectedIds.includes(payment.id) && isPaymentReadyToReconcile(payment))
+      .map((payment) => ({
+        id: payment.id,
+        idCuba: readSaePaymentSnapshot(payment.receipt_metadata).id_cuba || "",
+        clientName: formatPaymentField(payment.client_name),
+        reference: formatPaymentField(payment.transaction_code),
+        bank: formatPaymentField(payment.bank),
+      }))
+      .filter((job) => job.idCuba);
+
+    if (!jobs.length) {
+      toast.error("Ningún pago seleccionado se puede conciliar");
+      return;
+    }
+    void runReconcileBatch(jobs);
+  };
+
+  const handleStatementReconcile = (preview: StatementPreview) => {
+    void runReconcileBatch(
+      preview.ready.map((item) => ({
+        id: item.paymentId,
+        idCuba: item.idCuba,
+        clientName: item.clientName,
+        reference: item.reference,
+        bank: item.bank,
+      })),
+    );
   };
 
   return (
@@ -531,6 +753,17 @@ export const PaymentsView = ({
               Registrar pago manual
             </Button>
           ) : null}
+
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setIsStatementOpen(true)}
+            disabled={!currentAgent}
+            className="w-full cursor-pointer gap-2 sm:w-auto"
+            aria-label="Conciliar pagos con un estado de cuenta">
+            <Landmark className="size-4" aria-hidden="true" />
+            Estado de cuenta
+          </Button>
 
           <Button
             type="button"
@@ -591,6 +824,30 @@ export const PaymentsView = ({
           </p>
         ) : null}
 
+        {selectedIds.length > 0 ? (
+          <div className="flex flex-col gap-2 rounded-2xl border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
+            <p className={`text-sm ${CRM_SURFACES.textPrimary}`}>
+              {selectedIds.length} {selectedIds.length === 1 ? "pago seleccionado" : "pagos seleccionados"}
+            </p>
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => setSelectedIds([])}
+                disabled={isReconciling}>
+                Limpiar
+              </Button>
+              <Button
+                type="button"
+                disabled={isReconciling}
+                onClick={handleReconcileSelected}
+                aria-label={`Conciliar ${selectedIds.length} pagos seleccionados`}>
+                Conciliar {selectedIds.length}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
         {isLoading ? (
           <LoadingState label="Cargando pagos..." />
         ) : (
@@ -606,6 +863,9 @@ export const PaymentsView = ({
               agentId={currentAgent?.id ?? null}
               onSaePaymentUpdated={handleSaePaymentUpdated}
               clientsById={clientsById}
+              selectedIds={selectedIds}
+              onTogglePayment={handleTogglePayment}
+              onTogglePage={handleTogglePage}
             />
             <PaymentsPagination
               page={page}
@@ -637,6 +897,62 @@ export const PaymentsView = ({
           onPaymentCreated={handlePaymentCreated}
         />
       ) : null}
+
+      <BankStatementReconcileDialog
+        open={isStatementOpen}
+        agentId={currentAgent?.id ?? null}
+        onOpenChange={setIsStatementOpen}
+        onReconcile={handleStatementReconcile}
+      />
+
+      <ReconcileProgressDialog
+        open={progressOpen}
+        isRunning={progressRunning}
+        items={progressItems}
+        onOpenChange={setProgressOpen}
+      />
+
+      <Dialog
+        open={approveAccountPayment !== null}
+        onOpenChange={(open) => {
+          if (!open && updatingId === null) setApproveAccountPayment(null);
+        }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Conciliar y aprobar</DialogTitle>
+            <DialogDescription>
+              Este pago no tiene cuenta SAE. Elige la cuenta del catálogo para registrarlo, conciliarlo y aprobarlo.
+            </DialogDescription>
+          </DialogHeader>
+          {currentAgent && approveAccountPayment ? (
+            <SaeAccountSelect
+              id={`approve-account-${approveAccountPayment.id}`}
+              agentId={currentAgent.id}
+              value={approveAccountId}
+              onChange={(account) => setApproveAccountId(account?.id_cuba || "")}
+              receiptBank={approveAccountPayment.bank || ""}
+            />
+          ) : null}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={updatingId !== null}
+              onClick={() => setApproveAccountPayment(null)}>
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              disabled={!approveAccountId || updatingId !== null || !approveAccountPayment}
+              onClick={() => {
+                if (!approveAccountPayment || !approveAccountId) return;
+                void finishApprove(approveAccountPayment, approveAccountId);
+              }}>
+              Conciliar y aprobar
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <EditPaymentDialog
         open={editingPayment !== null}
