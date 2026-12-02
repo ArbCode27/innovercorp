@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import {
+  creditsForStatementDay,
   matchStatementCredits,
   parseBankStatement,
+  statementDayBlockReason,
   STATEMENT_BANKS,
   type StatementBank,
   type StatementCandidate,
@@ -42,11 +44,13 @@ export const POST = async (request: NextRequest) => {
   const fileValue = form?.get("file");
   const bankValue = form?.get("bank");
   const agentValue = form?.get("agent_id");
+  const dayValue = form?.get("payment_date");
+  const paymentDate = typeof dayValue === "string" ? dayValue.trim() : "";
   const bankParsed = bankSchema.safeParse(typeof bankValue === "string" ? bankValue : "");
 
-  if (!(fileValue instanceof File) || !bankParsed.success) {
+  if (!(fileValue instanceof File) || !bankParsed.success || !/^\d{4}-\d{2}-\d{2}$/.test(paymentDate)) {
     return NextResponse.json(
-      { error: "Elige Bancamiga o Banplus y adjunta el estado de cuenta" },
+      { error: "Elige el banco, el día y adjunta el estado de cuenta" },
       { status: 400 },
     );
   }
@@ -60,6 +64,8 @@ export const POST = async (request: NextRequest) => {
   try {
     const text = await readStatementText(fileValue);
     statement = parseBankStatement(text, bankParsed.data);
+    const dayReason = statementDayBlockReason(statement.header, paymentDate);
+    if (dayReason) throw new Error(dayReason);
   } catch (error) {
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "No se pudo leer el documento" },
@@ -92,8 +98,8 @@ export const POST = async (request: NextRequest) => {
     .select(
       "id, client_name, transaction_code, amount, amount_raw, bank, payment_date, status, receipt_metadata",
     )
-    .gte("payment_date", statement.header.periodFrom)
-    .lte("payment_date", statement.header.periodTo)
+    .gte("payment_date", paymentDate)
+    .lte("payment_date", paymentDate)
     .limit(MAX_PAYMENTS);
 
   if (error) {
@@ -117,13 +123,13 @@ export const POST = async (request: NextRequest) => {
 
   const matched = matchStatementCredits({
     bank: bankParsed.data as StatementBank,
-    credits: statement.credits,
+    credits: creditsForStatementDay(statement.credits, paymentDate),
     payments: candidates,
   });
 
   const warnings: string[] = [];
   if (payments.length >= MAX_PAYMENTS) {
-    warnings.push("Se revisaron los primeros 2000 pagos del período.");
+    warnings.push("Se revisaron los primeros 2000 pagos del día.");
   }
   if (!statement.balanceMatches) {
     warnings.push("El saldo final no cuadra con el saldo inicial, los créditos y los débitos.");
@@ -171,6 +177,7 @@ export const POST = async (request: NextRequest) => {
       description: movement.description,
     })),
     warnings,
+    paymentDate,
   };
 
   return NextResponse.json(preview);

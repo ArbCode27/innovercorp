@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  creditsForStatementDay,
   matchStatementCredits,
   parseBankStatement,
   parseStatementMoney,
+  statementDayBlockReason,
   type StatementCandidate,
 } from "./bank-statement";
 
@@ -156,6 +158,48 @@ Fecha,Referencia,Descripción,Débito,Crédito,Saldo
     );
 
     expect(statement.creditCountMatches).toBe(false);
+  });
+});
+
+describe("día del estado de cuenta", () => {
+  const header = { periodFrom: "2026-11-30", periodTo: "2026-11-30" };
+
+  it("acepta el archivo cuando el día elegido es el del reporte", () => {
+    expect(statementDayBlockReason(header, "2026-11-30")).toBeNull();
+  });
+
+  it("rechaza un archivo de otro día o de varios días", () => {
+    expect(statementDayBlockReason(header, "2026-12-01")).toMatch(/30\/11\/2026/);
+    expect(
+      statementDayBlockReason(
+        { periodFrom: "2026-11-30", periodTo: "2026-12-01" },
+        "2026-11-30",
+      ),
+    ).toMatch(/un solo día/);
+  });
+
+  it("deja fuera un crédito fechado en otro día", () => {
+    const credits = creditsForStatementDay(
+      [
+        {
+          date: "2026-11-30",
+          reference: "123456",
+          description: "Hoy",
+          debit: 0,
+          credit: 10,
+        },
+        {
+          date: "2026-12-01",
+          reference: "654321",
+          description: "Otro día",
+          debit: 0,
+          credit: 20,
+        },
+      ],
+      "2026-11-30",
+    );
+
+    expect(credits.map((movement) => movement.reference)).toEqual(["123456"]);
   });
 });
 

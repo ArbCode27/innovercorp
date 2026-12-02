@@ -93,6 +93,7 @@ export type StatementPreview = {
     description: string;
   }>;
   warnings: string[];
+  paymentDate: string;
 };
 
 const MONEY_TOLERANCE = 0.01;
@@ -418,6 +419,27 @@ export const parseBankStatement = (
     balanceMatches: Math.abs(net - closingBalance) <= MONEY_TOLERANCE,
   };
 };
+
+export const formatStatementDay = (iso: string) => {
+  const match = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return iso;
+  return `${match[3]}/${match[2]}/${match[1]}`;
+};
+
+export const statementDayBlockReason = (
+  header: Pick<StatementHeader, "periodFrom" | "periodTo">,
+  day: string,
+) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return "Elige el día de los pagos";
+  if (header.periodFrom !== header.periodTo) return "El archivo no es de un solo día.";
+  if (header.periodFrom !== day) {
+    return `El archivo es del ${formatStatementDay(header.periodFrom)} y el día elegido es el ${formatStatementDay(day)}.`;
+  }
+  return null;
+};
+
+export const creditsForStatementDay = (credits: StatementMovement[], day: string) =>
+  credits.filter((movement) => !movement.date || movement.date === day);
 
 export const statementReferencesMatch = (left: string, right: string) => {
   const first = left.replace(/\D/g, "");
