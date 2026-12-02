@@ -12,10 +12,10 @@ export const TicketsView = ({
   onOpenClientChat,
   onCasosChanged,
 }: TicketsViewProps) => (
-  <div className="crm-scrollbar min-h-0 flex-1 overflow-y-auto p-4 md:p-6">
+  <section className="crm-scrollbar min-h-0 flex-1 overflow-y-auto p-4 md:p-6">
     <WisproIssuesPanel
       onOpenClientChat={onOpenClientChat}
       onCasosChanged={onCasosChanged}
     />
-  </div>
+  </section>
 );
