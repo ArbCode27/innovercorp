@@ -587,16 +587,28 @@ export const PaymentsView = ({
             agentId: currentAgent.id,
             idCuba: job.idCuba,
           });
-          handleSaePaymentUpdated(reconciled);
+          handleSaePaymentUpdated(reconciled.payment);
           succeeded.add(job.id);
           if (showProgress) {
             setProgressItems((current) =>
               current.map((item) =>
-                item.id === job.id ? { ...item, status: "ok", message: null } : item,
+                item.id === job.id
+                  ? {
+                      ...item,
+                      status: reconciled.alreadyInSae ? "already" : "ok",
+                      message: reconciled.alreadyInSae
+                        ? "Ya estaba registrada en SAE"
+                        : null,
+                    }
+                  : item,
               ),
             );
           } else {
-            toast.success(`Pago de ${formatPaymentField(job.clientName)} conciliado`);
+            toast.success(
+              reconciled.alreadyInSae
+                ? `Pago de ${formatPaymentField(job.clientName)} ya estaba en SAE`
+                : `Pago de ${formatPaymentField(job.clientName)} conciliado`,
+            );
           }
         } catch (reconcileError) {
           const message =
@@ -633,15 +645,18 @@ export const PaymentsView = ({
     reconcilingRef.current = true;
     setUpdatingId(payment.id);
     try {
-      await postSaeReconcile({
+      const reconciled = await postSaeReconcile({
         paymentId: payment.id,
         agentId: currentAgent.id,
         idCuba,
       });
+      handleSaePaymentUpdated(reconciled.payment);
       const approved = await handlePaymentAction(payment.id, "approve", { quiet: true });
       if (!approved) return;
       toast.success(
-        `Pago de ${formatPaymentField(payment.client_name)} conciliado y aprobado`,
+        reconciled.alreadyInSae
+          ? `Pago de ${formatPaymentField(payment.client_name)} ya estaba en SAE y fue aprobado`
+          : `Pago de ${formatPaymentField(payment.client_name)} conciliado y aprobado`,
       );
       setApproveAccountPayment(null);
     } catch (reconcileError) {

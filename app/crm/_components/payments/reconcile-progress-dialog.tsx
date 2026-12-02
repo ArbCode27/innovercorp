@@ -13,7 +13,7 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { CRM_SURFACES } from "../../_lib/crm-theme";
 
-export type ReconcileProgressStatus = "pending" | "running" | "ok" | "error";
+export type ReconcileProgressStatus = "pending" | "running" | "ok" | "already" | "error";
 
 export type ReconcileProgressItem = {
   id: string;
@@ -35,8 +35,12 @@ const statusLabel: Record<ReconcileProgressStatus, string> = {
   pending: "En espera",
   running: "Conciliando",
   ok: "Conciliado",
+  already: "Ya en SAE",
   error: "Error",
 };
+
+const isDoneStatus = (status: ReconcileProgressStatus) =>
+  status === "ok" || status === "already" || status === "error";
 
 export const ReconcileProgressDialog = ({
   open,
@@ -44,10 +48,9 @@ export const ReconcileProgressDialog = ({
   items,
   onOpenChange,
 }: ReconcileProgressDialogProps) => {
-  const completed = items.filter(
-    (item) => item.status === "ok" || item.status === "error",
-  ).length;
+  const completed = items.filter((item) => isDoneStatus(item.status)).length;
   const reconciled = items.filter((item) => item.status === "ok").length;
+  const already = items.filter((item) => item.status === "already").length;
   const failed = items.filter((item) => item.status === "error").length;
   const current = items.find((item) => item.status === "running");
   const percent = items.length ? Math.round((completed / items.length) * 100) : 0;
@@ -56,6 +59,10 @@ export const ReconcileProgressDialog = ({
     if (isRunning) return;
     onOpenChange(next);
   };
+
+  const summary = isRunning
+    ? "SAE está recibiendo los pagos uno por uno. Esta ventana se queda abierta hasta terminar."
+    : `Terminó la conciliación: ${reconciled} conciliados, ${already} ya en SAE y ${failed} con error.`;
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -70,11 +77,7 @@ export const ReconcileProgressDialog = ({
         }}>
         <DialogHeader>
           <DialogTitle>Conciliando pagos</DialogTitle>
-          <DialogDescription>
-            {isRunning
-              ? "SAE está recibiendo los pagos uno por uno. Esta ventana se queda abierta hasta terminar."
-              : `Terminó la conciliación: ${reconciled} conciliados y ${failed} con error.`}
-          </DialogDescription>
+          <DialogDescription>{summary}</DialogDescription>
         </DialogHeader>
 
         <div className="space-y-3">
@@ -87,7 +90,8 @@ export const ReconcileProgressDialog = ({
           <p className={`text-sm ${CRM_SURFACES.textPrimary}`}>
             {completed} / {items.length}
             <span className={`ml-2 text-xs ${CRM_SURFACES.textMuted}`}>
-              {reconciled} conciliados · {failed} errores · {items.length - completed} pendientes
+              {reconciled} conciliados · {already} ya en SAE · {failed} errores ·{" "}
+              {items.length - completed} pendientes
             </span>
           </p>
           {current ? (
@@ -114,7 +118,7 @@ export const ReconcileProgressDialog = ({
                     className={`inline-flex shrink-0 items-center gap-1 text-xs ${
                       item.status === "error"
                         ? "text-red-600 dark:text-red-400"
-                        : item.status === "ok"
+                        : item.status === "ok" || item.status === "already"
                           ? "text-emerald-700 dark:text-emerald-300"
                           : CRM_SURFACES.textMuted
                     }`}>

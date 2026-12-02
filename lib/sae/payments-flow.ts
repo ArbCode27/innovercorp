@@ -24,6 +24,7 @@ import {
   type SaeBankAccount,
   type SaeStage,
 } from "./contract";
+import { explainSaePaymentError } from "./errors";
 import { postSaePayment, searchSaeAbonados, type SaeCredentials } from "./http";
 import { listActiveSaeAccounts, loadSaeChannelAccounts, readStoredResult } from "./store";
 
@@ -31,6 +32,7 @@ type SaePaymentResult = {
   ok: boolean;
   payment: CrmPayment;
   error: string | null;
+  alreadyInSae?: boolean;
 };
 
 const blockedStatus = (status: string | null | undefined) =>
@@ -243,8 +245,48 @@ export const registerPaymentInSae = async (input: {
     });
     return { ok: true, payment: updated, error: null };
   } catch (error) {
-    const message = error instanceof Error ? error.message : "La facturación rechazó el pago";
-    return failure(input.supabase, payment, "error", "sae_registro_error", message, {
+    const raw = error instanceof Error ? error.message : "La facturación rechazó el pago";
+    const explained = explainSaePaymentError(raw, "reportes");
+    console.warn("[SAE] registrar_failed", {
+      payment_id: payment.id,
+      referencia,
+      id_cuba: account.id_cuba,
+      sae_raw: explained.raw || raw,
+      reason_code: explained.code,
+      message: explained.message,
+    });
+
+    if (explained.code === "already_registered") {
+      const updated = await saveMetadata(input.supabase, payment, {
+        sae_stage: "registrada",
+        sae_id_contrato: contractId,
+        sae_abonado_id: abonadoId,
+        sae_id_cuba: account.id_cuba,
+        sae_registro_id_cuba: account.id_cuba,
+        sae_banco: account.banco || null,
+        sae_numero_cuenta: account.numero_cuenta || null,
+        sae_registro_at: now,
+        sae_registro_attempt_at: now,
+        sae_registro_result: {
+          note: "already_registered",
+          sae_raw: explained.raw || raw,
+        },
+        sae_registro_error: null,
+      });
+      console.info("[SAE] registrar_already_in_sae", {
+        payment_id: payment.id,
+        referencia,
+        id_cuba: account.id_cuba,
+      });
+      return {
+        ok: true,
+        payment: updated,
+        error: null,
+        alreadyInSae: true,
+      };
+    }
+
+    return failure(input.supabase, payment, "error", "sae_registro_error", explained.message, {
       sae_id_contrato: contractId,
       sae_abonado_id: abonadoId,
       sae_id_cuba: account.id_cuba,
@@ -358,8 +400,63 @@ export const reconcilePaymentInSae = async (input: {
     });
     return { ok: true, payment: updated, error: null };
   } catch (error) {
-    const message = error instanceof Error ? error.message : "La facturación rechazó la conciliación";
-    return failure(input.supabase, payment, "error", "sae_conciliado_error", message);
+    const raw =
+      error instanceof Error ? error.message : "La facturación rechazó la conciliación";
+    const explained = explainSaePaymentError(raw, "conciliados");
+    console.warn("[SAE] conciliar_failed", {
+      payment_id: payment.id,
+      referencia,
+      id_cuba: account.id_cuba,
+      monto,
+      fecha,
+      sae_raw: explained.raw || raw,
+      reason_code: explained.code,
+      message: explained.message,
+    });
+
+    if (explained.code === "already_registered") {
+      const updated = await saveMetadata(input.supabase, payment, {
+        sae_stage: "conciliada",
+        sae_id_cuba: account.id_cuba,
+        sae_banco: account.banco || null,
+        sae_numero_cuenta: account.numero_cuenta || null,
+        ...(snapshot.registro_at
+          ? {}
+          : {
+              sae_registro_at: new Date().toISOString(),
+              sae_registro_id_cuba: account.id_cuba,
+              sae_registro_result: {
+                note: "already_registered",
+                sae_raw: explained.raw || raw,
+              },
+            }),
+        sae_conciliado_at: new Date().toISOString(),
+        sae_conciliado_result: {
+          note: "already_registered",
+          sae_raw: explained.raw || raw,
+        },
+        sae_conciliado_error: null,
+      });
+      console.info("[SAE] conciliar_already_in_sae", {
+        payment_id: payment.id,
+        referencia,
+        id_cuba: account.id_cuba,
+      });
+      return {
+        ok: true,
+        payment: updated,
+        error: null,
+        alreadyInSae: true,
+      };
+    }
+
+    return failure(
+      input.supabase,
+      payment,
+      "error",
+      "sae_conciliado_error",
+      explained.message,
+    );
   }
 };
 

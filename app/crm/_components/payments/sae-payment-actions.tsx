@@ -62,10 +62,15 @@ export const SaePaymentActions = ({
       ok?: boolean;
       error?: string;
       payment?: CrmPayment;
+      already_in_sae?: boolean;
     };
     if (payload.payment) onUpdated(payload.payment);
     if (!response.ok || payload.ok === false) {
       throw new Error(payload.error || "No se pudo actualizar SAE");
+    }
+    if (payload.already_in_sae) {
+      toast.success("Ya estaba registrada en SAE; el CRM la marcó conciliada");
+      return;
     }
     const next = readSaePaymentSnapshot(payload.payment?.receipt_metadata);
     toast.success(next.label ? `SAE: ${next.label}` : "SAE actualizado");

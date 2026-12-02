@@ -10,11 +10,16 @@ export const isPaymentReadyToReconcile = (payment: {
   return Boolean(snapshot.registro_at && snapshot.id_cuba && !snapshot.conciliado_at);
 };
 
+export type SaeReconcileClientResult = {
+  payment: CrmPayment;
+  alreadyInSae: boolean;
+};
+
 export const postSaeReconcile = async (input: {
   paymentId: string;
   agentId: number;
   idCuba: string;
-}): Promise<CrmPayment> => {
+}): Promise<SaeReconcileClientResult> => {
   const response = await fetch(`/api/crm/payments/${input.paymentId}/sae`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -28,11 +33,15 @@ export const postSaeReconcile = async (input: {
     ok?: boolean;
     error?: string;
     payment?: CrmPayment;
+    already_in_sae?: boolean;
   };
 
   if (!response.ok || payload.ok === false || !payload.payment) {
     throw new Error(payload.error || "No se pudo conciliar en SAE");
   }
 
-  return payload.payment;
+  return {
+    payment: payload.payment,
+    alreadyInSae: Boolean(payload.already_in_sae),
+  };
 };

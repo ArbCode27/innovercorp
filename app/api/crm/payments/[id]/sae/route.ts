@@ -131,5 +131,9 @@ export const POST = async (
     );
   }
 
-  return NextResponse.json({ ok: true, payment: presented });
+  return NextResponse.json({
+    ok: true,
+    payment: presented,
+    already_in_sae: Boolean(result.alreadyInSae),
+  });
 };
