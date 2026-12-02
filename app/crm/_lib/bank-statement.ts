@@ -95,7 +95,8 @@ export type StatementPreview = {
     description: string;
   }>;
   warnings: string[];
-  paymentDate: string;
+  paymentFrom: string;
+  paymentTo: string;
 };
 
 const MONEY_TOLERANCE = 0.01;
@@ -382,10 +383,12 @@ const readMovements = (
   return { movements, openingBalance, closingBalance };
 };
 
+const isIsoDay = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value);
+
 export const parseBankStatement = (
   documentText: string,
   bank: StatementBank,
-  options?: { paymentDate?: string },
+  options?: { paymentFrom?: string; paymentTo?: string; paymentDate?: string },
 ): ParsedBankStatement => {
   const lines = documentText
     .replace(/^\uFEFF/, "")
@@ -475,13 +478,14 @@ export const parseBankStatement = (
     };
   }
 
-  const paymentDate = options?.paymentDate?.trim() || "";
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(paymentDate)) {
-    throw new Error("Elige el día de los pagos para este estado de cuenta");
+  const paymentFrom = (options?.paymentFrom || options?.paymentDate || "").trim();
+  const paymentTo = (options?.paymentTo || options?.paymentFrom || options?.paymentDate || "").trim();
+  if (!isIsoDay(paymentFrom) || !isIsoDay(paymentTo) || paymentFrom > paymentTo) {
+    throw new Error("Elige el rango de fechas de los pagos para este estado de cuenta");
   }
 
   const { movements, openingBalance, closingBalance } = readMovements(lines, table, {
-    forceDate: paymentDate,
+    // Banplus table exports often use ambiguous Excel dates; the selected range drives the match.
     skipAmbiguousDates: true,
   });
   const creditMovements = movements.filter((movement) => movement.credit > 0);
@@ -501,8 +505,8 @@ export const parseBankStatement = (
     header: {
       institution: bank,
       accountNumber: "",
-      periodFrom: paymentDate,
-      periodTo: paymentDate,
+      periodFrom: paymentFrom,
+      periodTo: paymentTo,
       openingBalance: open,
       creditTotal,
       creditCount: creditMovements.length,
@@ -528,26 +532,43 @@ export const formatStatementDay = (iso: string) => {
   return `${match[3]}/${match[2]}/${match[1]}`;
 };
 
+export const formatStatementRange = (from: string, to: string) => {
+  if (from === to) return formatStatementDay(from);
+  return `${formatStatementDay(from)} al ${formatStatementDay(to)}`;
+};
+
 export const statementDayBlockReason = (
   header: Pick<StatementHeader, "periodFrom" | "periodTo">,
-  day: string,
+  from: string,
+  to: string = from,
   options?: { tableOnly?: boolean },
 ) => {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return "Elige el día de los pagos";
-  if (options?.tableOnly) {
-    return header.periodFrom === day && header.periodTo === day
-      ? null
-      : "El día elegido no coincide con el del análisis";
+  if (!isIsoDay(from) || !isIsoDay(to) || from > to) {
+    return "Elige el rango de fechas de los pagos";
   }
-  if (header.periodFrom !== header.periodTo) return "El archivo no es de un solo día.";
-  if (header.periodFrom !== day) {
-    return `El archivo es del ${formatStatementDay(header.periodFrom)} y el día elegido es el ${formatStatementDay(day)}.`;
+  if (options?.tableOnly) {
+    return header.periodFrom === from && header.periodTo === to
+      ? null
+      : "El rango elegido no coincide con el del análisis";
+  }
+  if (header.periodFrom !== from || header.periodTo !== to) {
+    return `El archivo es del ${formatStatementRange(header.periodFrom, header.periodTo)} y el rango elegido es el ${formatStatementRange(from, to)}.`;
   }
   return null;
 };
 
+export const creditsForStatementRange = (
+  credits: StatementMovement[],
+  from: string,
+  to: string = from,
+) =>
+  credits.filter(
+    (movement) => !movement.date || (movement.date >= from && movement.date <= to),
+  );
+
+/** @deprecated Prefer creditsForStatementRange */
 export const creditsForStatementDay = (credits: StatementMovement[], day: string) =>
-  credits.filter((movement) => !movement.date || movement.date === day);
+  creditsForStatementRange(credits, day, day);
 
 export const statementReferencesMatch = (left: string, right: string) => {
   const first = left.replace(/\D/g, "");

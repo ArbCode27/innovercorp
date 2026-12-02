@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { format } from "date-fns";
 import { es } from "date-fns/locale";
+import type { DateRange } from "react-day-picker";
 import { CalendarIcon, Landmark, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -30,7 +31,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
-  formatStatementDay,
+  formatStatementRange,
   STATEMENT_BANKS,
   type StatementBank,
   type StatementPreview,
@@ -77,12 +78,30 @@ export const BankStatementReconcileDialog = ({
   onReconcile,
 }: BankStatementReconcileDialogProps) => {
   const [bank, setBank] = useState<StatementBank | "">("");
-  const [paymentDate, setPaymentDate] = useState(todayIso);
+  const [paymentFrom, setPaymentFrom] = useState(todayIso);
+  const [paymentTo, setPaymentTo] = useState(todayIso);
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [isReading, setIsReading] = useState(false);
   const [preview, setPreview] = useState<StatementPreview | null>(null);
   const [error, setError] = useState("");
+
+  const selectedRange = useMemo<DateRange | undefined>(() => {
+    const from = parseIsoDate(paymentFrom);
+    const to = parseIsoDate(paymentTo);
+    if (!from) return undefined;
+    return { from, to: to || from };
+  }, [paymentFrom, paymentTo]);
+
+  const rangeLabel = useMemo(() => {
+    const from = parseIsoDate(paymentFrom);
+    const to = parseIsoDate(paymentTo) || from;
+    if (!from || !to) return "Seleccionar fechas";
+    if (paymentFrom === paymentTo) {
+      return format(from, "d MMM yyyy", { locale: es });
+    }
+    return `${format(from, "d MMM yyyy", { locale: es })} – ${format(to, "d MMM yyyy", { locale: es })}`;
+  }, [paymentFrom, paymentTo]);
 
   const resetPreview = () => {
     setPreview(null);
@@ -92,7 +111,9 @@ export const BankStatementReconcileDialog = ({
   const handleOpenChange = (next: boolean) => {
     if (!next) {
       setBank("");
-      setPaymentDate(todayIso());
+      const today = todayIso();
+      setPaymentFrom(today);
+      setPaymentTo(today);
       setCalendarOpen(false);
       setFile(null);
       resetPreview();
@@ -101,14 +122,15 @@ export const BankStatementReconcileDialog = ({
   };
 
   const handleAnalyze = async () => {
-    if (!agentId || !bank || !file || !paymentDate || isReading) return;
+    if (!agentId || !bank || !file || !paymentFrom || !paymentTo || isReading) return;
     setIsReading(true);
     resetPreview();
     try {
       const body = new FormData();
       body.set("agent_id", String(agentId));
       body.set("bank", bank);
-      body.set("payment_date", paymentDate);
+      body.set("payment_from", paymentFrom);
+      body.set("payment_to", paymentTo);
       body.set("file", file);
       const response = await fetch("/api/crm/payments/estado-cuenta", {
         method: "POST",
@@ -143,9 +165,9 @@ export const BankStatementReconcileDialog = ({
         <DialogHeader>
           <DialogTitle>Conciliar con estado de cuenta</DialogTitle>
           <DialogDescription>
-            Elige el banco, el día del archivo y súbelo (.xls, .xlsx o CSV). Solo se cruzan los
-            pagos de ese día. Banplus puede venir solo con la tabla de movimientos; la cuenta se
-            toma del catálogo SAE. Las filas Saldo Inicial y Saldo Total no se cruzan.
+            Elige el banco, el rango de fechas del archivo y súbelo (.xls, .xlsx o CSV). Solo se
+            cruzan los pagos de ese rango. Banplus puede venir solo con la tabla de movimientos; la
+            cuenta se toma del catálogo SAE. Las filas Saldo Inicial y Saldo Total no se cruzan.
           </DialogDescription>
         </DialogHeader>
 
@@ -171,30 +193,35 @@ export const BankStatementReconcileDialog = ({
             </Select>
           </div>
           <div className="space-y-2">
-            <Label htmlFor="statement-day">Día de los pagos</Label>
+            <Label htmlFor="statement-range">Rango de los pagos</Label>
             <Popover open={calendarOpen} onOpenChange={setCalendarOpen}>
               <PopoverTrigger asChild>
                 <Button
-                  id="statement-day"
+                  id="statement-range"
                   type="button"
                   variant="outline"
                   className="w-full justify-start gap-2 font-normal"
-                  aria-label="Elegir el día de los pagos a conciliar">
+                  aria-label="Elegir el rango de fechas de los pagos a conciliar">
                   <CalendarIcon className="size-4" aria-hidden="true" />
-                  {format(parseIsoDate(paymentDate) || new Date(), "d MMM yyyy", { locale: es })}
+                  {rangeLabel}
                 </Button>
               </PopoverTrigger>
               <PopoverContent className="w-auto p-0" align="start">
                 <Calendar
-                  mode="single"
+                  mode="range"
+                  numberOfMonths={1}
                   locale={es}
                   disabled={{ after: new Date() }}
-                  selected={parseIsoDate(paymentDate)}
-                  onSelect={(date) => {
-                    if (!date) return;
-                    setPaymentDate(format(date, "yyyy-MM-dd"));
-                    setCalendarOpen(false);
+                  defaultMonth={selectedRange?.from}
+                  selected={selectedRange}
+                  onSelect={(range) => {
+                    if (!range?.from) return;
+                    const from = format(range.from, "yyyy-MM-dd");
+                    const to = format(range.to || range.from, "yyyy-MM-dd");
+                    setPaymentFrom(from);
+                    setPaymentTo(to);
                     resetPreview();
+                    if (range.to) setCalendarOpen(false);
                   }}
                 />
               </PopoverContent>
@@ -226,7 +253,7 @@ export const BankStatementReconcileDialog = ({
               <p className={`text-xs ${CRM_SURFACES.textMuted}`}>
                 Cuenta {preview.account?.numero_cuenta || preview.header.accountNumber}
                 {" · "}
-                Día {formatStatementDay(preview.paymentDate)}
+                {formatStatementRange(preview.paymentFrom, preview.paymentTo)}
               </p>
               <p className={`text-xs ${CRM_SURFACES.textMuted}`}>
                 Créditos {formatBolivares(preview.header.creditTotal)} (
@@ -304,7 +331,7 @@ export const BankStatementReconcileDialog = ({
           <Button
             type="button"
             variant="outline"
-            disabled={!bank || !file || !paymentDate || isReading || !agentId}
+            disabled={!bank || !file || !paymentFrom || !paymentTo || isReading || !agentId}
             onClick={() => void handleAnalyze()}>
             {isReading ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : null}
             Analizar

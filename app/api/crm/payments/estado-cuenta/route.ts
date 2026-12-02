@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import {
-  creditsForStatementDay,
+  creditsForStatementRange,
   matchStatementCredits,
   parseBankStatement,
   statementDayBlockReason,
@@ -24,6 +24,7 @@ const MAX_BYTES = 8_000_000;
 const MAX_PAYMENTS = 2000;
 
 const bankSchema = z.enum(STATEMENT_BANKS);
+const isoDay = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value);
 
 const readStatementText = async (file: File) => {
   const buffer = Buffer.from(await file.arrayBuffer());
@@ -49,13 +50,21 @@ export const POST = async (request: NextRequest) => {
   const fileValue = form?.get("file");
   const bankValue = form?.get("bank");
   const agentValue = form?.get("agent_id");
-  const dayValue = form?.get("payment_date");
-  const paymentDate = typeof dayValue === "string" ? dayValue.trim() : "";
+  const fromValue = form?.get("payment_from") ?? form?.get("payment_date");
+  const toValue = form?.get("payment_to") ?? fromValue;
+  const paymentFrom = typeof fromValue === "string" ? fromValue.trim() : "";
+  const paymentTo = typeof toValue === "string" ? toValue.trim() : "";
   const bankParsed = bankSchema.safeParse(typeof bankValue === "string" ? bankValue : "");
 
-  if (!(fileValue instanceof File) || !bankParsed.success || !/^\d{4}-\d{2}-\d{2}$/.test(paymentDate)) {
+  if (
+    !(fileValue instanceof File) ||
+    !bankParsed.success ||
+    !isoDay(paymentFrom) ||
+    !isoDay(paymentTo) ||
+    paymentFrom > paymentTo
+  ) {
     return NextResponse.json(
-      { error: "Elige el banco, el día y adjunta el estado de cuenta" },
+      { error: "Elige el banco, el rango de fechas y adjunta el estado de cuenta" },
       { status: 400 },
     );
   }
@@ -68,10 +77,16 @@ export const POST = async (request: NextRequest) => {
   let statement;
   try {
     const text = await readStatementText(fileValue);
-    statement = parseBankStatement(text, bankParsed.data, { paymentDate });
-    const dayReason = statementDayBlockReason(statement.header, paymentDate, {
-      tableOnly: statement.tableOnly,
+    statement = parseBankStatement(text, bankParsed.data, {
+      paymentFrom,
+      paymentTo,
     });
+    const dayReason = statementDayBlockReason(
+      statement.header,
+      paymentFrom,
+      paymentTo,
+      { tableOnly: statement.tableOnly },
+    );
     if (dayReason) throw new Error(dayReason);
   } catch (error) {
     return NextResponse.json(
@@ -109,19 +124,19 @@ export const POST = async (request: NextRequest) => {
     ? bankAccounts.length === 1
       ? bankAccounts[0]
       : null
-    : (bankAccountMatches.length === 1
-        ? bankAccountMatches[0]
-        : accountMatches.length === 1
-          ? accountMatches[0]
-          : null);
+    : bankAccountMatches.length === 1
+      ? bankAccountMatches[0]
+      : accountMatches.length === 1
+        ? accountMatches[0]
+        : null;
 
   const { data, error } = await session.supabase
     .from("crm_payments")
     .select(
       "id, client_name, transaction_code, amount, amount_raw, bank, payment_date, status, receipt_metadata",
     )
-    .gte("payment_date", paymentDate)
-    .lte("payment_date", paymentDate)
+    .gte("payment_date", paymentFrom)
+    .lte("payment_date", paymentTo)
     .limit(MAX_PAYMENTS);
 
   if (error) {
@@ -145,13 +160,13 @@ export const POST = async (request: NextRequest) => {
 
   const matched = matchStatementCredits({
     bank: bankParsed.data as StatementBank,
-    credits: creditsForStatementDay(statement.credits, paymentDate),
+    credits: creditsForStatementRange(statement.credits, paymentFrom, paymentTo),
     payments: candidates,
   });
 
   const warnings: string[] = [];
   if (payments.length >= MAX_PAYMENTS) {
-    warnings.push("Se revisaron los primeros 2000 pagos del día.");
+    warnings.push("Se revisaron los primeros 2000 pagos del rango.");
   }
   if (!statement.balanceMatches) {
     warnings.push("El saldo final no cuadra con el saldo inicial, los créditos y los débitos.");
@@ -203,7 +218,8 @@ export const POST = async (request: NextRequest) => {
       description: movement.description,
     })),
     warnings,
-    paymentDate,
+    paymentFrom,
+    paymentTo,
   };
 
   return NextResponse.json(preview);

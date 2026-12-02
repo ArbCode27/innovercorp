@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  creditsForStatementDay,
+  creditsForStatementRange,
   matchStatementCredits,
   parseBankStatement,
   parseStatementMoney,
@@ -76,14 +76,15 @@ describe("parseBankStatement", () => {
 \t\tSaldo Inicial\t\t\t643.610,16
 `;
     const statement = parseBankStatement(document, "Banplus", {
-      paymentDate: "2026-12-02",
+      paymentFrom: "2026-12-01",
+      paymentTo: "2026-12-02",
     });
 
     expect(statement.tableOnly).toBe(true);
     expect(statement.header).toMatchObject({
       institution: "Banplus",
       accountNumber: "",
-      periodFrom: "2026-12-02",
+      periodFrom: "2026-12-01",
       periodTo: "2026-12-02",
       creditCount: 2,
       creditTotal: 47963,
@@ -94,9 +95,6 @@ describe("parseBankStatement", () => {
       "008238772657",
       "008235131963",
     ]);
-    expect(statement.credits.every((movement) => movement.date === "2026-12-02")).toBe(
-      true,
-    );
   });
 
   it("lee Banplus con saldo, apóstrofo en la referencia y filas resumen", () => {
@@ -195,29 +193,33 @@ Fecha,Referencia,Descripción,Débito,Crédito,Saldo
 describe("día del estado de cuenta", () => {
   const header = { periodFrom: "2026-11-30", periodTo: "2026-11-30" };
 
-  it("acepta el archivo cuando el día elegido es el del reporte", () => {
-    expect(statementDayBlockReason(header, "2026-11-30")).toBeNull();
+  it("acepta el archivo cuando el rango elegido es el del reporte", () => {
+    expect(statementDayBlockReason(header, "2026-11-30", "2026-11-30")).toBeNull();
     expect(
       statementDayBlockReason(
-        { periodFrom: "2026-12-02", periodTo: "2026-12-02" },
+        { periodFrom: "2026-12-01", periodTo: "2026-12-02" },
+        "2026-12-01",
         "2026-12-02",
         { tableOnly: true },
       ),
     ).toBeNull();
   });
 
-  it("rechaza un archivo de otro día o de varios días", () => {
-    expect(statementDayBlockReason(header, "2026-12-01")).toMatch(/30\/11\/2026/);
+  it("rechaza un archivo de otro rango", () => {
+    expect(statementDayBlockReason(header, "2026-12-01", "2026-12-01")).toMatch(
+      /30\/11\/2026/,
+    );
     expect(
       statementDayBlockReason(
         { periodFrom: "2026-11-30", periodTo: "2026-12-01" },
         "2026-11-30",
+        "2026-11-30",
       ),
-    ).toMatch(/un solo día/);
+    ).toMatch(/30\/11\/2026 al 01\/12\/2026/);
   });
 
-  it("deja fuera un crédito fechado en otro día", () => {
-    const credits = creditsForStatementDay(
+  it("deja fuera un crédito fuera del rango", () => {
+    const credits = creditsForStatementRange(
       [
         {
           date: "2026-11-30",
@@ -234,6 +236,7 @@ describe("día del estado de cuenta", () => {
           credit: 20,
         },
       ],
+      "2026-11-30",
       "2026-11-30",
     );
 
