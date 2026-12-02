@@ -4,6 +4,8 @@ import {
   buildSaePlanLabel,
   directoryAccountStatus,
   extractSaeBankAccounts,
+  formatSaeCambio,
+  isFalseAlreadyRegisteredConciliado,
   isSaeImportFranchise,
   keepAbonadoForFranchise,
   matchSaeCuentas,
@@ -13,6 +15,7 @@ import {
   pickSaeContract,
   pickSaePerson,
   readAbonado,
+  readSaeCambioFromMetadata,
   readSaePaymentSnapshot,
   resolveSaeCollectionAccount,
   saePaymentContractId,
@@ -200,6 +203,7 @@ describe("pagos SAE", () => {
     });
 
     expect(body).not.toHaveProperty("telefono");
+    expect(body.cambio).toBe("40");
     expect(buildSaePaymentBody({ ...{
       modo: "reportes" as const,
       id_contrato: "1",
@@ -211,6 +215,30 @@ describe("pagos SAE", () => {
       cambio: null,
       telefono: "0414",
     } }).telefono).toBe("0414");
+  });
+
+  it("formatea la tasa de cambio para SAE", () => {
+    expect(formatSaeCambio(897.6566)).toBe("897.6566");
+    expect(formatSaeCambio("897,6566")).toBe("897.6566");
+    expect(formatSaeCambio("40")).toBe("40");
+    expect(formatSaeCambio(null)).toBeNull();
+    expect(readSaeCambioFromMetadata({ bcv_rate: 871.37 })).toBe("871.37");
+    expect(readSaeCambioFromMetadata({ cambio: "900.12" })).toBe("900.12");
+  });
+
+  it("detecta conciliados falsos por already_registered", () => {
+    expect(
+      isFalseAlreadyRegisteredConciliado({
+        sae_conciliado_at: "2026-11-30T01:00:00Z",
+        sae_conciliado_result: { note: "already_registered" },
+      }),
+    ).toBe(true);
+    expect(
+      isFalseAlreadyRegisteredConciliado({
+        sae_conciliado_at: "2026-11-30T01:00:00Z",
+        sae_conciliado_result: { resultado: "ok" },
+      }),
+    ).toBe(false);
   });
 
   it("la etapa conciliada gana y no muestra error", () => {

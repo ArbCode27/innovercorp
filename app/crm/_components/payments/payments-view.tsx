@@ -25,7 +25,11 @@ import {
 import { LoadingState } from "../shared/loading-state";
 import { PaymentsBankCards } from "./payments-bank-cards";
 import { PaymentsExportDialog } from "./payments-export-dialog";
-import { readSaePaymentSnapshot, type SaeStage } from "@/lib/sae/contract";
+import {
+  isFalseAlreadyRegisteredConciliado,
+  readSaePaymentSnapshot,
+  type SaeStage,
+} from "@/lib/sae/contract";
 import type { StatementPreview } from "../../_lib/bank-statement";
 import {
   isPaymentReadyToReconcile,
@@ -683,7 +687,10 @@ export const PaymentsView = ({
     }
 
     const snapshot = readSaePaymentSnapshot(payment.receipt_metadata);
-    if (snapshot.conciliado_at) {
+    if (
+      snapshot.conciliado_at &&
+      !isFalseAlreadyRegisteredConciliado(payment.receipt_metadata)
+    ) {
       void handlePaymentAction(paymentId, "approve");
       return;
     }

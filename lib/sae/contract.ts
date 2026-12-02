@@ -369,6 +369,44 @@ export const paymentAmountForSae = (payment: {
   );
 };
 
+/** Tasa Bs/USD para el campo SAE `cambio` (conserva hasta 6 decimales). */
+export const formatSaeCambio = (value: unknown): string | null => {
+  if (typeof value === "number") {
+    if (!Number.isFinite(value) || value <= 0) return null;
+    return trimSaeCambio(value);
+  }
+  if (typeof value !== "string") return null;
+  let raw = value.trim();
+  if (!raw) return null;
+  if (raw.includes(",") && raw.includes(".")) {
+    raw = raw.replace(/\./g, "").replace(",", ".");
+  } else if (raw.includes(",")) {
+    raw = raw.replace(",", ".");
+  }
+  raw = raw.replace(/[^\d.]/g, "");
+  const parsed = Number.parseFloat(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  return trimSaeCambio(parsed);
+};
+
+const trimSaeCambio = (value: number) => {
+  const fixed = value.toFixed(6);
+  return fixed.replace(/\.?0+$/, "") || String(value);
+};
+
+export const readSaeCambioFromMetadata = (metadata: unknown): string | null => {
+  const meta = asRecord(metadata) || {};
+  return formatSaeCambio(meta.cambio ?? meta.bcv_rate ?? null);
+};
+
+/** Conciliado falso: SAE dijo "registrada" y el CRM lo marcó conciliado por error. */
+export const isFalseAlreadyRegisteredConciliado = (metadata: unknown) => {
+  const meta = asRecord(metadata) || {};
+  if (!metadataText(meta, "sae_conciliado_at")) return false;
+  const result = asRecord(meta.sae_conciliado_result);
+  return result?.note === "already_registered";
+};
+
 export const paymentDateForSae = (paymentDate: string | null | undefined) => {
   const value = String(paymentDate || "").slice(0, 10);
   return /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null;

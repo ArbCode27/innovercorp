@@ -1,4 +1,7 @@
-import { readSaePaymentSnapshot } from "@/lib/sae/contract";
+import {
+  isFalseAlreadyRegisteredConciliado,
+  readSaePaymentSnapshot,
+} from "@/lib/sae/contract";
 import type { CrmPayment } from "./payments";
 
 export const isPaymentReadyToReconcile = (payment: {
@@ -7,7 +10,9 @@ export const isPaymentReadyToReconcile = (payment: {
 }) => {
   if (payment.status === "RECHAZADO" || payment.status === "DUPLICADO") return false;
   const snapshot = readSaePaymentSnapshot(payment.receipt_metadata);
-  return Boolean(snapshot.registro_at && snapshot.id_cuba && !snapshot.conciliado_at);
+  if (!snapshot.registro_at || !snapshot.id_cuba) return false;
+  if (!snapshot.conciliado_at) return true;
+  return isFalseAlreadyRegisteredConciliado(payment.receipt_metadata);
 };
 
 export type SaeReconcileClientResult = {

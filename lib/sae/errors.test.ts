@@ -15,7 +15,8 @@ describe("explainSaePaymentError", () => {
       "conciliados",
     );
     expect(explained.code).toBe("already_registered");
-    expect(explained.message).toMatch(/Ya está en SAE/i);
+    expect(explained.message).toMatch(/ya está registrada/i);
+    expect(explained.message).toMatch(/cambio/i);
   });
 
   it("explica cuenta, contrato y referencia", () => {

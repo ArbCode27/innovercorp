@@ -20,7 +20,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { readSaePaymentSnapshot } from "@/lib/sae/contract";
+import {
+  isFalseAlreadyRegisteredConciliado,
+  readSaePaymentSnapshot,
+} from "@/lib/sae/contract";
 import { CRM_SURFACES } from "../../_lib/crm-theme";
 import type { CrmPayment } from "../../_lib/payments";
 
@@ -48,7 +51,9 @@ export const SaePaymentActions = ({
   ]
     .filter((value): value is string => typeof value === "string" && Boolean(value.trim()))
     .join(" · ");
+  const falseConciliado = isFalseAlreadyRegisteredConciliado(payment.receipt_metadata);
   const canReconcileDirect = Boolean(snapshot.registro_at && snapshot.id_cuba);
+  const needsReconcile = !snapshot.conciliado_at || falseConciliado;
   const blocked = payment.status === "RECHAZADO" || payment.status === "DUPLICADO";
   const [isWorking, setIsWorking] = useState(false);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
@@ -69,7 +74,7 @@ export const SaePaymentActions = ({
       throw new Error(payload.error || "No se pudo actualizar SAE");
     }
     if (payload.already_in_sae) {
-      toast.success("Ya estaba registrada en SAE; el CRM la marcó conciliada");
+      toast.success("Ya estaba registrada en SAE");
       return;
     }
     const next = readSaePaymentSnapshot(payload.payment?.receipt_metadata);
@@ -178,7 +183,7 @@ export const SaePaymentActions = ({
       ) : null}
       {agentId && !blocked ? (
         <div className="flex flex-wrap gap-1">
-          {!snapshot.registro_at && !snapshot.conciliado_at ? (
+          {!snapshot.registro_at && needsReconcile ? (
             <Button
               type="button"
               size="sm"
@@ -191,7 +196,7 @@ export const SaePaymentActions = ({
               Registrar
             </Button>
           ) : null}
-          {!snapshot.conciliado_at ? (
+          {needsReconcile ? (
             <Button
               type="button"
               size="sm"
@@ -202,7 +207,7 @@ export const SaePaymentActions = ({
                 void (canReconcileDirect ? handleReconcileDirect() : handleOpenReconcile())
               }
               aria-label="Conciliar pago en SAE">
-              Conciliar
+              {falseConciliado ? "Reintentar conciliar" : "Conciliar"}
             </Button>
           ) : null}
         </div>

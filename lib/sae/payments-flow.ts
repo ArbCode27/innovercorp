@@ -1,9 +1,12 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { CrmPayment } from "@/app/api/crm/_lib/crm-payments";
+import { getBcvRate } from "@/app/api/crm/_lib/dolarvzla-rate";
 import {
   asRecord,
   buildSaePaymentBody,
   digitsOnly,
+  formatSaeCambio,
+  isFalseAlreadyRegisteredConciliado,
   keepAbonadoForFranchise,
   paymentAmountForSae,
   paymentDateForSae,
@@ -11,6 +14,7 @@ import {
   saePaymentContractId,
   readAbonado,
   readAccountLastDigits,
+  readSaeCambioFromMetadata,
   readSaePaymentSnapshot,
   resolveSaeCollectionAccount,
   SAE_IMPORT_FRANCHISE,
@@ -87,16 +91,42 @@ const failure = async (
   return { ok: false, payment: updated, error: message };
 };
 
-const cambioFrom = (payment: CrmPayment) => {
-  const meta = asRecord(payment.receipt_metadata) || {};
-  const raw = meta.cambio ?? meta.bcv_rate ?? null;
-  if (raw === null || raw === undefined || raw === "") return null;
-  return String(raw);
-};
-
 const phoneFrom = (payment: CrmPayment) => {
   const phone = String(payment.phone_id || "").trim();
   return phone ? phone.slice(0, 30) : null;
+};
+
+type ResolvedCambio =
+  | { ok: true; cambio: string; source: "payment" | "bcv" }
+  | { ok: false; error: string };
+
+export const resolveSaeCambio = async (
+  payment: CrmPayment,
+  forcedCambio?: string | null,
+): Promise<ResolvedCambio> => {
+  const fromForced = formatSaeCambio(forcedCambio);
+  if (fromForced) return { ok: true, cambio: fromForced, source: "payment" };
+
+  const fromMeta = readSaeCambioFromMetadata(payment.receipt_metadata);
+  if (fromMeta) return { ok: true, cambio: fromMeta, source: "payment" };
+
+  try {
+    const rate = await getBcvRate();
+    const cambio = formatSaeCambio(rate.rate);
+    if (!cambio) {
+      return {
+        ok: false,
+        error: "No se pudo obtener la tasa de cambio (BCV) para enviar a SAE.",
+      };
+    }
+    return { ok: true, cambio, source: "bcv" };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : "error de tasa BCV";
+    return {
+      ok: false,
+      error: `No se pudo obtener la tasa de cambio (BCV) para SAE: ${detail}`,
+    };
+  }
 };
 
 export const registerPaymentInSae = async (input: {
@@ -215,6 +245,21 @@ export const registerPaymentInSae = async (input: {
     );
   }
 
+  const cambioResolved = await resolveSaeCambio(payment);
+  if (!cambioResolved.ok) {
+    return failure(
+      input.supabase,
+      payment,
+      "error",
+      "sae_registro_error",
+      cambioResolved.error,
+      {
+        sae_id_contrato: contractId,
+        sae_abonado_id: abonadoId,
+      },
+    );
+  }
+
   const now = new Date().toISOString();
   const body = buildSaePaymentBody({
     modo: "reportes",
@@ -224,8 +269,19 @@ export const registerPaymentInSae = async (input: {
     referencia,
     fecha,
     observacion: `Registrado CRM #${payment.id.slice(0, 8)}`,
-    cambio: cambioFrom(payment),
+    cambio: cambioResolved.cambio,
     telefono: phoneFrom(payment),
+  });
+
+  console.info("[SAE] registrar_request", {
+    payment_id: payment.id,
+    id_contrato: contractId,
+    id_cuba: account.id_cuba,
+    monto,
+    referencia,
+    fecha,
+    cambio: body.cambio,
+    cambio_source: cambioResolved.source,
   });
 
   try {
@@ -242,6 +298,9 @@ export const registerPaymentInSae = async (input: {
       sae_registro_attempt_at: now,
       sae_registro_result: readStoredResult(payload),
       sae_registro_error: null,
+      ...(cambioResolved.source === "bcv"
+        ? { bcv_rate: Number(cambioResolved.cambio), cambio: cambioResolved.cambio }
+        : {}),
     });
     return { ok: true, payment: updated, error: null };
   } catch (error) {
@@ -251,6 +310,9 @@ export const registerPaymentInSae = async (input: {
       payment_id: payment.id,
       referencia,
       id_cuba: account.id_cuba,
+      monto,
+      fecha,
+      cambio: body.cambio,
       sae_raw: explained.raw || raw,
       reason_code: explained.code,
       message: explained.message,
@@ -272,6 +334,9 @@ export const registerPaymentInSae = async (input: {
           sae_raw: explained.raw || raw,
         },
         sae_registro_error: null,
+        ...(cambioResolved.source === "bcv"
+          ? { bcv_rate: Number(cambioResolved.cambio), cambio: cambioResolved.cambio }
+          : {}),
       });
       console.info("[SAE] registrar_already_in_sae", {
         payment_id: payment.id,
@@ -306,9 +371,21 @@ export const reconcilePaymentInSae = async (input: {
     return { ok: false, payment: input.payment, error: SAE_BLOCKED_PAYMENT_MESSAGE };
   }
 
-  const currentSnapshot = readSaePaymentSnapshot(input.payment.receipt_metadata);
+  let payment = input.payment;
+  const currentSnapshot = readSaePaymentSnapshot(payment.receipt_metadata);
   if (currentSnapshot.conciliado_at) {
-    return { ok: true, payment: input.payment, error: null };
+    if (!isFalseAlreadyRegisteredConciliado(payment.receipt_metadata)) {
+      return { ok: true, payment, error: null };
+    }
+    console.info("[SAE] conciliar_retry_false_already_registered", {
+      payment_id: payment.id,
+    });
+    payment = await saveMetadata(input.supabase, payment, {
+      sae_stage: "registrada",
+      sae_conciliado_at: null,
+      sae_conciliado_result: null,
+      sae_conciliado_error: null,
+    });
   }
 
   const catalog = await listActiveSaeAccounts(input.supabase, input.organizationId);
@@ -323,12 +400,11 @@ export const reconcilePaymentInSae = async (input: {
   if (!account) {
     return {
       ok: false,
-      payment: input.payment,
+      payment,
       error: SAE_ACCOUNT_NOT_IN_CATALOG_MESSAGE,
     };
   }
 
-  let payment = input.payment;
   if (!readSaePaymentSnapshot(payment.receipt_metadata).registro_at) {
     const registered = await registerPaymentInSae({
       supabase: input.supabase,
@@ -375,6 +451,17 @@ export const reconcilePaymentInSae = async (input: {
     return failure(input.supabase, payment, "error", "sae_conciliado_error", message);
   }
 
+  const cambioResolved = await resolveSaeCambio(payment);
+  if (!cambioResolved.ok) {
+    return failure(
+      input.supabase,
+      payment,
+      "error",
+      "sae_conciliado_error",
+      cambioResolved.error,
+    );
+  }
+
   const body = buildSaePaymentBody({
     modo: "conciliados",
     id_contrato: contractId,
@@ -383,8 +470,19 @@ export const reconcilePaymentInSae = async (input: {
     referencia,
     fecha,
     observacion: `Conciliado CRM #${payment.id.slice(0, 8)}`,
-    cambio: cambioFrom(payment),
+    cambio: cambioResolved.cambio,
     telefono: null,
+  });
+
+  console.info("[SAE] conciliar_request", {
+    payment_id: payment.id,
+    id_contrato: contractId,
+    id_cuba: account.id_cuba,
+    monto,
+    referencia,
+    fecha,
+    cambio: body.cambio,
+    cambio_source: cambioResolved.source,
   });
 
   try {
@@ -397,6 +495,9 @@ export const reconcilePaymentInSae = async (input: {
       sae_conciliado_at: new Date().toISOString(),
       sae_conciliado_result: readStoredResult(payload),
       sae_conciliado_error: null,
+      ...(cambioResolved.source === "bcv"
+        ? { bcv_rate: Number(cambioResolved.cambio), cambio: cambioResolved.cambio }
+        : {}),
     });
     return { ok: true, payment: updated, error: null };
   } catch (error) {
@@ -409,46 +510,11 @@ export const reconcilePaymentInSae = async (input: {
       id_cuba: account.id_cuba,
       monto,
       fecha,
+      cambio: body.cambio,
       sae_raw: explained.raw || raw,
       reason_code: explained.code,
       message: explained.message,
     });
-
-    if (explained.code === "already_registered") {
-      const updated = await saveMetadata(input.supabase, payment, {
-        sae_stage: "conciliada",
-        sae_id_cuba: account.id_cuba,
-        sae_banco: account.banco || null,
-        sae_numero_cuenta: account.numero_cuenta || null,
-        ...(snapshot.registro_at
-          ? {}
-          : {
-              sae_registro_at: new Date().toISOString(),
-              sae_registro_id_cuba: account.id_cuba,
-              sae_registro_result: {
-                note: "already_registered",
-                sae_raw: explained.raw || raw,
-              },
-            }),
-        sae_conciliado_at: new Date().toISOString(),
-        sae_conciliado_result: {
-          note: "already_registered",
-          sae_raw: explained.raw || raw,
-        },
-        sae_conciliado_error: null,
-      });
-      console.info("[SAE] conciliar_already_in_sae", {
-        payment_id: payment.id,
-        referencia,
-        id_cuba: account.id_cuba,
-      });
-      return {
-        ok: true,
-        payment: updated,
-        error: null,
-        alreadyInSae: true,
-      };
-    }
 
     return failure(
       input.supabase,

@@ -61,7 +61,7 @@ export const explainSaePaymentError = (
       code: "already_registered",
       message:
         modo === "conciliados"
-          ? "Ya está en SAE. Si ya se concilió allá, el CRM lo marca conciliado; si no, revisa monto, fecha o cuenta."
+          ? "SAE indica que la transacción ya está registrada. Revisa monto, fecha, cuenta o tasa de cambio (cambio) e intenta conciliar de nuevo."
           : "Esta transacción ya está registrada en SAE.",
       raw,
     };
