@@ -32,10 +32,15 @@ const readStatementText = async (file: File) => {
 
   const name = file.name.toLowerCase();
   const isZip = buffer.subarray(0, 2).toString("utf8") === "PK";
-  if (name.endsWith(".xls") && !isZip) {
-    throw new Error("Guarda el archivo como .xlsx o .csv");
+  const isOle =
+    buffer.length >= 8 &&
+    buffer[0] === 0xd0 &&
+    buffer[1] === 0xcf &&
+    buffer[2] === 0x11 &&
+    buffer[3] === 0xe0;
+  if (name.endsWith(".xlsx") || name.endsWith(".xls") || isZip || isOle) {
+    return workbookBufferToText(buffer);
   }
-  if (name.endsWith(".xlsx") || isZip) return workbookBufferToText(buffer);
   return buffer.toString("utf8");
 };
 

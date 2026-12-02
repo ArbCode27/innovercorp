@@ -205,7 +205,7 @@ export const BankStatementReconcileDialog = ({
             <input
               id="statement-file"
               type="file"
-              accept=".txt,.csv,.tsv,.xlsx,.xls,text/plain,text/csv"
+              accept=".xls,.xlsx,.txt,.csv,.tsv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/plain,text/csv"
               disabled={!bank}
               aria-label="Archivo del estado de cuenta"
               className={`block w-full text-sm file:mr-3 file:rounded-md file:border-0 file:bg-emerald-600 file:px-3 file:py-1.5 file:text-sm file:text-white disabled:opacity-50 ${CRM_SURFACES.textMuted}`}

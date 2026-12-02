@@ -1,6 +1,28 @@
 import { inflateRawSync } from "node:zlib";
 
 const LOCAL_FILE_HEADER = 0x04034b50;
+const OLE_SIGNATURE = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+const ENDOFCHAIN = 0xfffffffe;
+const FREESECT = 0xffffffff;
+
+const BIFF = {
+  BOF: 0x0809,
+  EOF: 0x000a,
+  DIMENSION: 0x0200,
+  NUMBER: 0x0203,
+  LABEL: 0x0204,
+  BOOLERR: 0x0205,
+  FORMULA: 0x0006,
+  STRING: 0x0207,
+  RK: 0x027e,
+  MULRK: 0x00bd,
+  LABELSST: 0x00fd,
+  SST: 0x00fc,
+  CONTINUE: 0x003c,
+  XF: 0x00e0,
+  FORMAT: 0x041e,
+  DATE1904: 0x0022,
+} as const;
 
 const decodeXml = (value: string) =>
   value
@@ -10,6 +32,40 @@ const decodeXml = (value: string) =>
     .replace(/&apos;/g, "'")
     .replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)))
     .replace(/&amp;/g, "&");
+
+const formatCellNumber = (value: number) => {
+  if (!Number.isFinite(value)) return "";
+  if (Number.isInteger(value)) return String(value);
+  return (Math.round((value + Number.EPSILON) * 100) / 100).toFixed(2);
+};
+
+const excelSerialToDate = (serial: number, date1904: boolean) => {
+  if (!Number.isFinite(serial) || serial < 1) return null;
+  const epoch = date1904
+    ? Date.UTC(1904, 0, 1)
+    : Date.UTC(1899, 11, 30);
+  const days = Math.floor(serial);
+  const date = new Date(epoch + days * 86_400_000);
+  if (!Number.isFinite(date.getTime())) return null;
+  const day = String(date.getUTCDate()).padStart(2, "0");
+  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const year = String(date.getUTCFullYear());
+  return `${day}/${month}/${year}`;
+};
+
+const BUILTIN_DATE_FORMATS = new Set([14, 15, 16, 17, 22]);
+
+const looksLikeExcelDate = (
+  value: number,
+  formatIndex: number | null,
+  formatCode: string | null,
+) => {
+  if (!Number.isFinite(value) || value < 1 || value > 80_000) return false;
+  if (formatIndex != null && BUILTIN_DATE_FORMATS.has(formatIndex)) return true;
+  if (!formatCode) return false;
+  const code = formatCode.toLowerCase();
+  return /[dmy]/.test(code) && !/[hs]/.test(code);
+};
 
 const readZipEntries = (buffer: Buffer) => {
   const entries = new Map<string, Buffer>();
@@ -34,7 +90,12 @@ const readZipEntries = (buffer: Buffer) => {
     }
 
     const compressed = buffer.subarray(dataStart, dataStart + compressedSize);
-    const content = method === 0 ? Buffer.from(compressed) : method === 8 ? inflateRawSync(compressed) : null;
+    const content =
+      method === 0
+        ? Buffer.from(compressed)
+        : method === 8
+          ? inflateRawSync(compressed)
+          : null;
     if (!content) throw new Error("El Excel usa una compresión que no se puede leer");
     entries.set(fileName.replaceAll("\\", "/"), content);
     offset = dataStart + compressedSize;
@@ -76,7 +137,7 @@ const cellText = (attrs: string, body: string, strings: string[]) => {
   if (type === "s") return (strings[Number(raw)] || "").trim();
   if (/^-?\d+(\.\d+)?$/.test(raw)) {
     const amount = Number(raw);
-    return Number.isFinite(amount) ? amount.toFixed(2) : raw;
+    return Number.isFinite(amount) ? formatCellNumber(amount) : raw;
   }
   return raw;
 };
@@ -99,7 +160,7 @@ const sheetToLines = (xml: string, strings: string[]) => {
     .filter((line) => line.replace(/\t/g, "").trim());
 };
 
-export const workbookBufferToText = (buffer: Buffer) => {
+const workbookXlsxToText = (buffer: Buffer) => {
   const entries = readZipEntries(buffer);
   const shared = entries.get("xl/sharedStrings.xml");
   const strings = shared ? readSharedStrings(shared.toString("utf8")) : [];
@@ -112,4 +173,549 @@ export const workbookBufferToText = (buffer: Buffer) => {
   return sheets
     .flatMap((name) => sheetToLines(entries.get(name)?.toString("utf8") || "", strings))
     .join("\n");
+};
+
+const isOleCompound = (buffer: Buffer) =>
+  buffer.length >= 8 && buffer.subarray(0, 8).equals(OLE_SIGNATURE);
+
+const buildFat = (buffer: Buffer, sectorSize: number) => {
+  const fatSectors = buffer.readUInt32LE(0x2c);
+  const difatCount = buffer.readUInt32LE(0x48);
+  const firstDifat = buffer.readUInt32LE(0x44);
+  const fatIds: number[] = [];
+
+  for (let index = 0; index < 109; index += 1) {
+    const sector = buffer.readUInt32LE(0x4c + index * 4);
+    if (sector === FREESECT) break;
+    fatIds.push(sector);
+  }
+
+  let next = firstDifat;
+  for (let round = 0; round < difatCount; round += 1) {
+    if (next === ENDOFCHAIN || next === FREESECT) break;
+    const offset = (next + 1) * sectorSize;
+    const entriesPerSector = Math.floor(sectorSize / 4) - 1;
+    for (let index = 0; index < entriesPerSector; index += 1) {
+      const sector = buffer.readUInt32LE(offset + index * 4);
+      if (sector === FREESECT) continue;
+      fatIds.push(sector);
+    }
+    next = buffer.readUInt32LE(offset + entriesPerSector * 4);
+  }
+
+  if (fatIds.length < fatSectors) {
+    throw new Error("El Excel .xls está incompleto");
+  }
+
+  const fat: number[] = [];
+  for (const sector of fatIds) {
+    const offset = (sector + 1) * sectorSize;
+    for (let index = 0; index < sectorSize; index += 4) {
+      fat.push(buffer.readUInt32LE(offset + index));
+    }
+  }
+  return fat;
+};
+
+const readChain = (
+  buffer: Buffer,
+  fat: number[],
+  start: number,
+  sectorSize: number,
+  size: number,
+) => {
+  const chunks: Buffer[] = [];
+  let sector = start;
+  let remaining = size;
+  let guard = 0;
+
+  while (sector !== ENDOFCHAIN && sector !== FREESECT && remaining > 0) {
+    if (guard > fat.length + 8) throw new Error("El Excel .xls está dañado");
+    const offset = (sector + 1) * sectorSize;
+    const take = Math.min(sectorSize, remaining);
+    chunks.push(buffer.subarray(offset, offset + take));
+    remaining -= take;
+    sector = fat[sector] ?? ENDOFCHAIN;
+    guard += 1;
+  }
+
+  return Buffer.concat(chunks, size);
+};
+
+type OleDirectory = {
+  name: string;
+  type: number;
+  start: number;
+  size: number;
+};
+
+const readDirectories = (buffer: Buffer, fat: number[], firstDir: number, sectorSize: number) => {
+  const directories: OleDirectory[] = [];
+  let sector = firstDir;
+  let guard = 0;
+
+  while (sector !== ENDOFCHAIN && sector !== FREESECT) {
+    if (guard > fat.length + 8) throw new Error("El Excel .xls está dañado");
+    const offset = (sector + 1) * sectorSize;
+    for (let entry = 0; entry < sectorSize; entry += 128) {
+      const base = offset + entry;
+      const nameLength = buffer.readUInt16LE(base + 64);
+      if (!nameLength || nameLength > 64) continue;
+      const name = buffer.toString("utf16le", base, base + nameLength - 2).replace(/\0/g, "");
+      directories.push({
+        name,
+        type: buffer.readUInt8(base + 66),
+        start: buffer.readUInt32LE(base + 116),
+        size: buffer.readUInt32LE(base + 120),
+      });
+    }
+    sector = fat[sector] ?? ENDOFCHAIN;
+    guard += 1;
+  }
+
+  return directories;
+};
+
+const readOleStream = (buffer: Buffer, streamName: string) => {
+  const sectorShift = buffer.readUInt16LE(0x1e);
+  const sectorSize = 1 << sectorShift;
+  const miniSectorShift = buffer.readUInt16LE(0x20);
+  const miniSectorSize = 1 << miniSectorShift;
+  const miniCutoff = buffer.readUInt32LE(0x38);
+  const firstDir = buffer.readUInt32LE(0x30);
+  const firstMiniFat = buffer.readUInt32LE(0x3c);
+  const fat = buildFat(buffer, sectorSize);
+  const directories = readDirectories(buffer, fat, firstDir, sectorSize);
+  const root = directories.find((entry) => entry.type === 5);
+  const stream = directories.find(
+    (entry) => entry.type === 2 && entry.name.toLowerCase() === streamName.toLowerCase(),
+  );
+  if (!stream) throw new Error("El Excel .xls no trae el libro de trabajo");
+
+  if (stream.size < miniCutoff) {
+    if (!root) throw new Error("El Excel .xls no trae el almacenamiento raíz");
+    const miniFat: number[] = [];
+    let sector = firstMiniFat;
+    let guard = 0;
+    while (sector !== ENDOFCHAIN && sector !== FREESECT) {
+      if (guard > fat.length + 8) throw new Error("El Excel .xls está dañado");
+      const offset = (sector + 1) * sectorSize;
+      for (let index = 0; index < sectorSize; index += 4) {
+        miniFat.push(buffer.readUInt32LE(offset + index));
+      }
+      sector = fat[sector] ?? ENDOFCHAIN;
+      guard += 1;
+    }
+
+    const miniStream = readChain(buffer, fat, root.start, sectorSize, root.size);
+    const chunks: Buffer[] = [];
+    let miniSector = stream.start;
+    let remaining = stream.size;
+    guard = 0;
+    while (miniSector !== ENDOFCHAIN && miniSector !== FREESECT && remaining > 0) {
+      if (guard > miniFat.length + 8) throw new Error("El Excel .xls está dañado");
+      const offset = miniSector * miniSectorSize;
+      const take = Math.min(miniSectorSize, remaining);
+      chunks.push(miniStream.subarray(offset, offset + take));
+      remaining -= take;
+      miniSector = miniFat[miniSector] ?? ENDOFCHAIN;
+      guard += 1;
+    }
+    return Buffer.concat(chunks, stream.size);
+  }
+
+  return readChain(buffer, fat, stream.start, sectorSize, stream.size);
+};
+
+const decodeRk = (value: number) => {
+  const asFloat = (value & 0x02) === 0;
+  let number: number;
+  if (asFloat) {
+    const buf = Buffer.alloc(8);
+    buf.writeUInt32LE(0, 0);
+    buf.writeUInt32LE(value & 0xfffffffc, 4);
+    number = buf.readDoubleLE(0);
+  } else {
+    number = value >> 2;
+  }
+  return value & 0x01 ? number / 100 : number;
+};
+
+type BiffString = { text: string; next: number };
+
+const readBiffString = (buffer: Buffer, offset: number, charCount: number): BiffString => {
+  if (offset >= buffer.length) return { text: "", next: offset };
+  const flags = buffer.readUInt8(offset);
+  let cursor = offset + 1;
+  let richRuns = 0;
+  let asianSize = 0;
+
+  if (flags & 0x08) {
+    if (cursor + 2 > buffer.length) return { text: "", next: buffer.length };
+    richRuns = buffer.readUInt16LE(cursor);
+    cursor += 2;
+  }
+  if (flags & 0x04) {
+    if (cursor + 4 > buffer.length) return { text: "", next: buffer.length };
+    asianSize = buffer.readUInt32LE(cursor);
+    cursor += 4;
+  }
+
+  if (flags & 0x01) {
+    const bytes = Math.min(charCount * 2, buffer.length - cursor);
+    const text = buffer.toString("utf16le", cursor, cursor + bytes);
+    cursor += bytes;
+    cursor += richRuns * 4 + asianSize;
+    return { text, next: cursor };
+  }
+
+  const bytes = Math.min(charCount, buffer.length - cursor);
+  const text = buffer.toString("latin1", cursor, cursor + bytes);
+  cursor += bytes;
+  cursor += richRuns * 4 + asianSize;
+  return { text, next: cursor };
+};
+
+type SstCursor = {
+  parts: Buffer[];
+  part: number;
+  offset: number;
+};
+
+const sstAvailable = (cursor: SstCursor) => {
+  while (
+    cursor.part < cursor.parts.length &&
+    cursor.offset >= (cursor.parts[cursor.part]?.length || 0)
+  ) {
+    cursor.part += 1;
+    cursor.offset = 0;
+  }
+  return cursor.part < cursor.parts.length;
+};
+
+const sstReadU8 = (cursor: SstCursor) => {
+  if (!sstAvailable(cursor)) throw new Error("SST incompleto");
+  const value = cursor.parts[cursor.part]!.readUInt8(cursor.offset);
+  cursor.offset += 1;
+  return value;
+};
+
+const sstReadU16 = (cursor: SstCursor) => {
+  if (!sstAvailable(cursor)) throw new Error("SST incompleto");
+  const part = cursor.parts[cursor.part]!;
+  if (cursor.offset + 1 < part.length) {
+    const value = part.readUInt16LE(cursor.offset);
+    cursor.offset += 2;
+    return value;
+  }
+  const low = sstReadU8(cursor);
+  const high = sstReadU8(cursor);
+  return low | (high << 8);
+};
+
+const sstReadU32 = (cursor: SstCursor) => {
+  const a = sstReadU16(cursor);
+  const b = sstReadU16(cursor);
+  return (a | (b << 16)) >>> 0;
+};
+
+const sstReadChars = (cursor: SstCursor, charCount: number, wide: boolean) => {
+  const chunks: string[] = [];
+  let remaining = charCount;
+
+  while (remaining > 0) {
+    if (!sstAvailable(cursor)) break;
+    const part = cursor.parts[cursor.part]!;
+    const left = part.length - cursor.offset;
+
+    if (left <= 0) {
+      cursor.part += 1;
+      cursor.offset = 0;
+      continue;
+    }
+
+    if (wide) {
+      const take = Math.min(remaining, Math.floor(left / 2));
+      if (take <= 0) {
+        // CONTINUE starts with a new flags byte for the rest of the string.
+        if (cursor.offset === 0 && left > 0) {
+          const flags = sstReadU8(cursor);
+          return { text: chunks.join(""), wide: Boolean(flags & 0x01), remaining };
+        }
+        cursor.part += 1;
+        cursor.offset = 0;
+        continue;
+      }
+      chunks.push(
+        part.toString("utf16le", cursor.offset, cursor.offset + take * 2),
+      );
+      cursor.offset += take * 2;
+      remaining -= take;
+    } else {
+      const take = Math.min(remaining, left);
+      chunks.push(part.toString("latin1", cursor.offset, cursor.offset + take));
+      cursor.offset += take;
+      remaining -= take;
+    }
+
+    if (remaining > 0 && cursor.offset >= part.length) {
+      cursor.part += 1;
+      cursor.offset = 0;
+      if (!sstAvailable(cursor)) break;
+      const flags = sstReadU8(cursor);
+      wide = Boolean(flags & 0x01);
+    }
+  }
+
+  return { text: chunks.join(""), wide, remaining: 0 };
+};
+
+const readSst = (parts: Buffer[]) => {
+  if (!parts.length) return [] as string[];
+  const cursor: SstCursor = { parts, part: 0, offset: 0 };
+  const total = sstReadU32(cursor);
+  const unique = sstReadU32(cursor);
+  const strings: string[] = [];
+
+  while (strings.length < unique && sstAvailable(cursor)) {
+    const charCount = sstReadU16(cursor);
+    const flags = sstReadU8(cursor);
+    let richRuns = 0;
+    let asianSize = 0;
+    if (flags & 0x08) richRuns = sstReadU16(cursor);
+    if (flags & 0x04) asianSize = sstReadU32(cursor);
+
+    let wide = Boolean(flags & 0x01);
+    let remaining = charCount;
+    const textParts: string[] = [];
+    while (remaining > 0) {
+      const chunk = sstReadChars(cursor, remaining, wide);
+      textParts.push(chunk.text);
+      remaining = chunk.remaining;
+      wide = chunk.wide;
+      if (!chunk.text && remaining > 0 && !sstAvailable(cursor)) break;
+      if (chunk.remaining === remaining && !chunk.text) break;
+    }
+
+    for (let index = 0; index < richRuns; index += 1) sstReadU32(cursor);
+    for (let index = 0; index < asianSize; index += 1) sstReadU8(cursor);
+    strings.push(textParts.join(""));
+    if (strings.length >= total) break;
+  }
+
+  return strings;
+};
+
+type SheetCell = { row: number; col: number; value: string };
+
+const collectBiffRecords = (workbook: Buffer) => {
+  const records: Array<{ type: number; data: Buffer }> = [];
+  let offset = 0;
+  while (offset + 4 <= workbook.length) {
+    const type = workbook.readUInt16LE(offset);
+    const length = workbook.readUInt16LE(offset + 2);
+    const start = offset + 4;
+    const end = start + length;
+    if (end > workbook.length) break;
+    records.push({ type, data: workbook.subarray(start, end) });
+    offset = end;
+  }
+  return records;
+};
+
+const parseBiffWorkbook = (workbook: Buffer) => {
+  const records = collectBiffRecords(workbook);
+  const formats = new Map<number, string>();
+  const xfFormats = new Map<number, number>();
+  let date1904 = false;
+  let sharedStrings: string[] = [];
+
+  for (let index = 0; index < records.length; index += 1) {
+    const record = records[index];
+    if (!record) continue;
+
+    if (record.type === BIFF.DATE1904 && record.data.length >= 2) {
+      date1904 = record.data.readUInt16LE(0) === 1;
+    }
+
+    if (record.type === BIFF.FORMAT && record.data.length >= 3) {
+      const code = record.data.readUInt16LE(0);
+      const charCount = record.data.readUInt16LE(2);
+      const parsed = readBiffString(record.data, 4, charCount);
+      formats.set(code, parsed.text);
+    }
+
+    if (record.type === BIFF.XF && record.data.length >= 8) {
+      const xfIndex = xfFormats.size;
+      const formatIndex = record.data.readUInt16LE(2);
+      xfFormats.set(xfIndex, formatIndex);
+    }
+
+    if (record.type === BIFF.SST) {
+      const parts = [record.data];
+      let cursor = index + 1;
+      while (cursor < records.length && records[cursor]?.type === BIFF.CONTINUE) {
+        parts.push(records[cursor]!.data);
+        cursor += 1;
+      }
+      sharedStrings = readSst(parts);
+      index = cursor - 1;
+    }
+  }
+
+  const cells: SheetCell[] = [];
+  let currentSheet = -1;
+  let formulaRow = -1;
+  let formulaCol = -1;
+
+  const pushNumber = (row: number, col: number, value: number, xf: number) => {
+    const formatIndex = xfFormats.get(xf) ?? null;
+    const formatCode = formatIndex == null ? null : formats.get(formatIndex) || null;
+    if (looksLikeExcelDate(value, formatIndex, formatCode)) {
+      const date = excelSerialToDate(value, date1904);
+      cells.push({ row, col, value: date || formatCellNumber(value) });
+      return;
+    }
+    cells.push({ row, col, value: formatCellNumber(value) });
+  };
+
+  for (const record of records) {
+    if (record.type === BIFF.BOF && record.data.length >= 4) {
+      const kind = record.data.readUInt16LE(2);
+      if (kind === 0x0010) currentSheet += 1;
+      continue;
+    }
+    if (currentSheet !== 0) continue;
+
+    if (record.type === BIFF.NUMBER && record.data.length >= 14) {
+      pushNumber(
+        record.data.readUInt16LE(0),
+        record.data.readUInt16LE(2),
+        record.data.readDoubleLE(6),
+        record.data.readUInt16LE(4),
+      );
+      continue;
+    }
+
+    if (record.type === BIFF.RK && record.data.length >= 10) {
+      pushNumber(
+        record.data.readUInt16LE(0),
+        record.data.readUInt16LE(2),
+        decodeRk(record.data.readInt32LE(6)),
+        record.data.readUInt16LE(4),
+      );
+      continue;
+    }
+
+    if (record.type === BIFF.MULRK && record.data.length >= 6) {
+      const row = record.data.readUInt16LE(0);
+      let col = record.data.readUInt16LE(2);
+      let offset = 4;
+      while (offset + 6 <= record.data.length - 2) {
+        const xf = record.data.readUInt16LE(offset);
+        const value = decodeRk(record.data.readInt32LE(offset + 2));
+        pushNumber(row, col, value, xf);
+        col += 1;
+        offset += 6;
+      }
+      continue;
+    }
+
+    if (record.type === BIFF.LABEL && record.data.length >= 8) {
+      const row = record.data.readUInt16LE(0);
+      const col = record.data.readUInt16LE(2);
+      const charCount = record.data.readUInt16LE(6);
+      const parsed = readBiffString(record.data, 8, charCount);
+      cells.push({ row, col, value: parsed.text });
+      continue;
+    }
+
+    if (record.type === BIFF.LABELSST && record.data.length >= 10) {
+      const row = record.data.readUInt16LE(0);
+      const col = record.data.readUInt16LE(2);
+      const sstIndex = record.data.readUInt32LE(6);
+      cells.push({ row, col, value: sharedStrings[sstIndex] || "" });
+      continue;
+    }
+
+    if (record.type === BIFF.FORMULA && record.data.length >= 14) {
+      formulaRow = record.data.readUInt16LE(0);
+      formulaCol = record.data.readUInt16LE(2);
+      const xf = record.data.readUInt16LE(4);
+      const result = record.data.readUInt16LE(12);
+      if (result !== 0xffff) {
+        pushNumber(formulaRow, formulaCol, record.data.readDoubleLE(6), xf);
+        formulaRow = -1;
+        formulaCol = -1;
+      }
+      continue;
+    }
+
+    if (record.type === BIFF.STRING && formulaRow >= 0 && formulaCol >= 0) {
+      const charCount = record.data.readUInt16LE(0);
+      const parsed = readBiffString(record.data, 2, charCount);
+      cells.push({ row: formulaRow, col: formulaCol, value: parsed.text });
+      formulaRow = -1;
+      formulaCol = -1;
+      continue;
+    }
+
+    if (record.type === BIFF.BOOLERR && record.data.length >= 8) {
+      const row = record.data.readUInt16LE(0);
+      const col = record.data.readUInt16LE(2);
+      const isError = record.data.readUInt8(7) === 1;
+      const value = record.data.readUInt8(6);
+      cells.push({
+        row,
+        col,
+        value: isError ? "" : value ? "VERDADERO" : "FALSO",
+      });
+    }
+  }
+
+  if (!cells.length) throw new Error("El Excel .xls no trae movimientos legibles");
+
+  const byRow = new Map<number, Map<number, string>>();
+  let maxCol = 0;
+  for (const cell of cells) {
+    const row = byRow.get(cell.row) || new Map<number, string>();
+    row.set(cell.col, cell.value);
+    byRow.set(cell.row, row);
+    maxCol = Math.max(maxCol, cell.col);
+  }
+
+  return [...byRow.keys()]
+    .sort((left, right) => left - right)
+    .map((rowIndex) => {
+      const row = byRow.get(rowIndex) || new Map();
+      const values: string[] = [];
+      for (let col = 0; col <= maxCol; col += 1) values.push(row.get(col) || "");
+      return values.join("\t");
+    })
+    .filter((line) => line.replace(/\t/g, "").trim())
+    .join("\n");
+};
+
+const workbookXlsToText = (buffer: Buffer) => {
+  let workbook: Buffer;
+  try {
+    workbook = readOleStream(buffer, "Workbook");
+  } catch {
+    workbook = readOleStream(buffer, "Book");
+  }
+  return parseBiffWorkbook(workbook);
+};
+
+export const workbookBufferToText = (buffer: Buffer) => {
+  if (!buffer.length) throw new Error("El archivo está vacío");
+  if (buffer.subarray(0, 2).toString("utf8") === "PK") {
+    return workbookXlsxToText(buffer);
+  }
+  if (isOleCompound(buffer)) {
+    return workbookXlsToText(buffer);
+  }
+  if (buffer.length >= 4 && buffer.readUInt16LE(0) === BIFF.BOF) {
+    return parseBiffWorkbook(buffer);
+  }
+  throw new Error("El archivo no es un Excel válido");
 };
