@@ -424,8 +424,8 @@ export const applyCrmPaymentExtraction = async (
       }
 
       if (!data) return { ok: true, payment: null, duplicate: false };
-      const registered = await registerReadyPaymentInSae(supabase, data);
-      return { ok: true, payment: registered, duplicate: false };
+      const prepared = await prepareReadyPaymentForSae(supabase, data);
+      return { ok: true, payment: prepared, duplicate: false };
     }
 
     return insertCrmPayment(supabase, {
@@ -507,7 +507,7 @@ const insertCrmPayment = async (
       status: data.status,
       conversationId: data.conversation_id,
     });
-    const saved = await registerReadyPaymentInSae(supabase, data);
+    const saved = await prepareReadyPaymentForSae(supabase, data);
     return { ok: true, payment: saved, duplicate: false };
   }
 
@@ -603,7 +603,7 @@ export const applyListFilters = <T>(
   return next as T;
 };
 
-const registerReadyPaymentInSae = async (
+const prepareReadyPaymentForSae = async (
   supabase: SupabaseClient,
   payment: CrmPayment,
 ) => {
@@ -613,11 +613,11 @@ const registerReadyPaymentInSae = async (
   if (!ready) return payment;
 
   try {
-    const { maybeAutoRegisterSaePayment } = await import("@/lib/sae/auto-register");
-    return (await maybeAutoRegisterSaePayment(supabase, payment)) || payment;
+    const { maybePrepareSaePayment } = await import("@/lib/sae/auto-register");
+    return (await maybePrepareSaePayment(supabase, payment)) || payment;
   } catch (saeError) {
     console.error(
-      `${LOG_PREFIX} sae_auto_register_failed`,
+      `${LOG_PREFIX} sae_auto_prepare_failed`,
       saeError instanceof Error ? saeError.message : saeError,
     );
     return payment;
@@ -641,6 +641,12 @@ const applySaeStageFilter = <
     return query
       .not("receipt_metadata->>sae_registro_at", "is", null)
       .filter("receipt_metadata->>sae_conciliado_at", "is", null);
+  }
+  if (stage === "pendiente_conciliar") {
+    return query
+      .filter("receipt_metadata->>sae_registro_at", "is", null)
+      .filter("receipt_metadata->>sae_conciliado_at", "is", null)
+      .filter("receipt_metadata->>sae_stage", "eq", "pendiente_conciliar");
   }
   return query
     .filter("receipt_metadata->>sae_registro_at", "is", null)
@@ -930,7 +936,10 @@ export const updateCrmPaymentDetails = async (
           sae_banco: input.sae_banco?.trim() || null,
           sae_numero_cuenta: input.sae_numero_cuenta?.trim() || null,
           sae_registro_error: null,
-          ...(!existingMeta.sae_registro_at ? { sae_stage: "pendiente_cuenta" } : {}),
+          sae_prepare_error: null,
+          ...(!existingMeta.sae_registro_at && !existingMeta.sae_conciliado_at
+            ? { sae_stage: "pendiente_conciliar" }
+            : {}),
         }
       : {}),
   };

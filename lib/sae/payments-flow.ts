@@ -20,11 +20,12 @@ import {
   SAE_IMPORT_FRANCHISE,
   SAE_ACCOUNT_NOT_IN_CATALOG_MESSAGE,
   SAE_BLOCKED_PAYMENT_MESSAGE,
+  SAE_LEGACY_REPORTES_MESSAGE,
   SAE_MULTIPLE_ACCOUNTS_MESSAGE,
   SAE_MULTIPLE_CONTRACTS_MESSAGE,
   SAE_NO_ACCOUNT_MESSAGE,
   SAE_NO_CONTRACT_MESSAGE,
-  shouldSkipSaeRegister,
+  shouldSkipSaePrepare,
   type SaeBankAccount,
   type SaeStage,
 } from "./contract";
@@ -51,6 +52,20 @@ type SaePaymentResult = {
   error: string | null;
   alreadyInSae?: boolean;
   detail?: SaePaymentErrorDetail | null;
+};
+
+type PreparedSaePayment = {
+  ok: true;
+  payment: CrmPayment;
+  contractId: string;
+  abonadoId: string | null;
+  account: SaeBankAccount;
+};
+
+type PrepareSaePaymentFailure = {
+  ok: false;
+  payment: CrmPayment;
+  error: string;
 };
 
 const blockedStatus = (status: string | null | undefined) =>
@@ -91,30 +106,22 @@ const failure = async (
   supabase: SupabaseClient,
   payment: CrmPayment,
   stage: SaeStage,
-  errorKey: "sae_registro_error" | "sae_conciliado_error",
   message: string,
   extra: Record<string, unknown> = {},
   detail: SaePaymentErrorDetail | null = null,
 ): Promise<SaePaymentResult> => {
-  const now = new Date().toISOString();
   const updated = await saveMetadata(supabase, payment, {
     sae_stage: stage,
-    [errorKey]: message,
-    ...(errorKey === "sae_registro_error" ? { sae_registro_attempt_at: now } : {}),
+    sae_conciliado_error: message,
     ...(detail?.sae_raw
       ? {
-          [`${errorKey}_sae_raw`]: detail.sae_raw,
-          [`${errorKey}_reason_code`]: detail.reason_code,
+          sae_conciliado_error_sae_raw: detail.sae_raw,
+          sae_conciliado_error_reason_code: detail.reason_code,
         }
       : {}),
     ...extra,
   });
   return { ok: false, payment: updated, error: message, detail };
-};
-
-const phoneFrom = (payment: CrmPayment) => {
-  const phone = String(payment.phone_id || "").trim();
-  return phone ? phone.slice(0, 30) : null;
 };
 
 type ResolvedCambio =
@@ -150,23 +157,59 @@ export const resolveSaeCambio = async (
   }
 };
 
-export const registerPaymentInSae = async (input: {
+const markPrepareFailure = async (
+  supabase: SupabaseClient,
+  payment: CrmPayment,
+  stage: SaeStage,
+  message: string,
+  extra: Record<string, unknown> = {},
+): Promise<PrepareSaePaymentFailure> => {
+  const updated = await saveMetadata(supabase, payment, {
+    sae_stage: stage,
+    sae_prepare_error: message,
+    ...extra,
+  });
+  return { ok: false, payment: updated, error: message };
+};
+
+/** Resuelve contrato/cuenta en CRM sin llamar a SAE. */
+export const prepareSaePaymentLocally = async (input: {
   supabase: SupabaseClient;
   organizationId: string;
   payment: CrmPayment;
   credentials: SaeCredentials;
   force?: boolean;
   forcedAccount?: SaeBankAccount | null;
-}): Promise<SaePaymentResult> => {
+}): Promise<PreparedSaePayment | PrepareSaePaymentFailure> => {
   const payment = input.payment;
   if (blockedStatus(payment.status)) {
     return { ok: false, payment, error: SAE_BLOCKED_PAYMENT_MESSAGE };
   }
-  if (shouldSkipSaeRegister(payment.receipt_metadata, Boolean(input.force))) {
-    return { ok: true, payment, error: null };
+
+  const existing = readSaePaymentSnapshot(payment.receipt_metadata);
+  if (existing.registro_at && !existing.conciliado_at) {
+    return { ok: false, payment, error: SAE_LEGACY_REPORTES_MESSAGE };
   }
 
-  const snapshot = readSaePaymentSnapshot(payment.receipt_metadata);
+  if (shouldSkipSaePrepare(payment.receipt_metadata, Boolean(input.force)) && !input.forcedAccount) {
+    if (existing.abonado_id || existing.id_contrato) {
+      if (existing.id_cuba) {
+        return {
+          ok: true,
+          payment,
+          contractId: existing.abonado_id || existing.id_contrato || "",
+          abonadoId: existing.abonado_id,
+          account: {
+            id_cuba: existing.id_cuba,
+            banco: "",
+            numero_cuenta: "",
+          },
+        };
+      }
+    }
+  }
+
+  const snapshot = existing;
   let abonadoId = snapshot.abonado_id;
   let contractId = abonadoId || snapshot.id_contrato;
   const cedula = digitsOnly(payment.cedula);
@@ -189,7 +232,12 @@ export const registerPaymentInSae = async (input: {
         picked.reason === "multiple"
           ? SAE_MULTIPLE_CONTRACTS_MESSAGE
           : SAE_NO_CONTRACT_MESSAGE;
-      return failure(input.supabase, payment, "pendiente_contrato", "sae_registro_error", message);
+      return markPrepareFailure(
+        input.supabase,
+        payment,
+        "pendiente_contrato",
+        message,
+      );
     }
     contractId = paymentContractId;
     abonadoId = picked.contract.abonadoId || paymentContractId;
@@ -225,11 +273,10 @@ export const registerPaymentInSae = async (input: {
       } else {
         const message =
           resolved.reason === "multiple" ? SAE_MULTIPLE_ACCOUNTS_MESSAGE : SAE_NO_ACCOUNT_MESSAGE;
-        return failure(
+        return markPrepareFailure(
           input.supabase,
           payment,
           "pendiente_cuenta",
-          "sae_registro_error",
           message,
           {
             sae_id_contrato: contractId,
@@ -244,143 +291,54 @@ export const registerPaymentInSae = async (input: {
   const fecha = paymentDateForSae(payment.payment_date);
   const referencia = String(payment.transaction_code || "").trim();
   if (!monto) {
-    return failure(input.supabase, payment, "error", "sae_registro_error", "El monto del pago no es válido.", {
-      sae_id_contrato: contractId,
-      sae_abonado_id: abonadoId,
-    });
-  }
-  if (!referencia) {
-    return failure(input.supabase, payment, "error", "sae_registro_error", "El pago no tiene referencia.", {
-      sae_id_contrato: contractId,
-      sae_abonado_id: abonadoId,
-    });
-  }
-  if (!fecha) {
-    return failure(
+    return markPrepareFailure(
       input.supabase,
       payment,
       "error",
-      "sae_registro_error",
+      "El monto del pago no es válido.",
+      { sae_id_contrato: contractId, sae_abonado_id: abonadoId },
+    );
+  }
+  if (!referencia) {
+    return markPrepareFailure(
+      input.supabase,
+      payment,
+      "error",
+      "El pago no tiene referencia.",
+      { sae_id_contrato: contractId, sae_abonado_id: abonadoId },
+    );
+  }
+  if (!fecha) {
+    return markPrepareFailure(
+      input.supabase,
+      payment,
+      "error",
       "La fecha del pago no tiene formato yyyy-mm-dd.",
       { sae_id_contrato: contractId, sae_abonado_id: abonadoId },
     );
   }
 
-  const cambioResolved = await resolveSaeCambio(payment);
-  if (!cambioResolved.ok) {
-    return failure(
-      input.supabase,
-      payment,
-      "error",
-      "sae_registro_error",
-      cambioResolved.error,
-      {
-        sae_id_contrato: contractId,
-        sae_abonado_id: abonadoId,
-      },
-    );
-  }
-
-  const now = new Date().toISOString();
-  const body = buildSaePaymentBody({
-    modo: "reportes",
-    id_contrato: contractId,
-    id_cuba: account.id_cuba,
-    monto,
-    referencia,
-    fecha,
-    observacion: `Registrado CRM #${payment.id.slice(0, 8)}`,
-    cambio: cambioResolved.cambio,
-    telefono: phoneFrom(payment),
+  const updated = await saveMetadata(input.supabase, payment, {
+    sae_stage: "pendiente_conciliar",
+    sae_id_contrato: contractId,
+    sae_abonado_id: abonadoId,
+    sae_id_cuba: account.id_cuba,
+    sae_banco: account.banco || null,
+    sae_numero_cuenta: account.numero_cuenta || null,
+    sae_prepare_error: null,
+    sae_prepared_at: new Date().toISOString(),
   });
 
-  console.info("[SAE] registrar_request", {
-    payment_id: payment.id,
-    id_contrato: contractId,
-    id_cuba: account.id_cuba,
-    monto,
-    referencia,
-    fecha,
-    cambio: body.cambio,
-    cambio_source: cambioResolved.source,
-  });
-
-  try {
-    const payload = await postSaePayment(input.credentials, "reportes", body);
-    const updated = await saveMetadata(input.supabase, payment, {
-      sae_stage: "registrada",
-      sae_id_contrato: contractId,
-      sae_abonado_id: abonadoId,
-      sae_id_cuba: account.id_cuba,
-      sae_registro_id_cuba: account.id_cuba,
-      sae_banco: account.banco || null,
-      sae_numero_cuenta: account.numero_cuenta || null,
-      sae_registro_at: now,
-      sae_registro_attempt_at: now,
-      sae_registro_result: readStoredResult(payload),
-      sae_registro_error: null,
-      ...(cambioResolved.source === "bcv"
-        ? { bcv_rate: Number(cambioResolved.cambio), cambio: cambioResolved.cambio }
-        : {}),
-    });
-    return { ok: true, payment: updated, error: null };
-  } catch (error) {
-    const raw = error instanceof Error ? error.message : "La facturación rechazó el pago";
-    const explained = explainSaePaymentError(raw, "reportes");
-    console.warn("[SAE] registrar_failed", {
-      payment_id: payment.id,
-      referencia,
-      id_cuba: account.id_cuba,
-      monto,
-      fecha,
-      cambio: body.cambio,
-      sae_raw: explained.raw || raw,
-      reason_code: explained.code,
-      message: explained.message,
-    });
-
-    if (explained.code === "already_registered") {
-      const updated = await saveMetadata(input.supabase, payment, {
-        sae_stage: "registrada",
-        sae_id_contrato: contractId,
-        sae_abonado_id: abonadoId,
-        sae_id_cuba: account.id_cuba,
-        sae_registro_id_cuba: account.id_cuba,
-        sae_banco: account.banco || null,
-        sae_numero_cuenta: account.numero_cuenta || null,
-        sae_registro_at: now,
-        sae_registro_attempt_at: now,
-        sae_registro_result: {
-          note: "already_registered",
-          sae_raw: explained.raw || raw,
-        },
-        sae_registro_error: null,
-        ...(cambioResolved.source === "bcv"
-          ? { bcv_rate: Number(cambioResolved.cambio), cambio: cambioResolved.cambio }
-          : {}),
-      });
-      console.info("[SAE] registrar_already_in_sae", {
-        payment_id: payment.id,
-        referencia,
-        id_cuba: account.id_cuba,
-      });
-      return {
-        ok: true,
-        payment: updated,
-        error: null,
-        alreadyInSae: true,
-      };
-    }
-
-    return failure(input.supabase, payment, "error", "sae_registro_error", explained.message, {
-      sae_id_contrato: contractId,
-      sae_abonado_id: abonadoId,
-      sae_id_cuba: account.id_cuba,
-      sae_registro_attempt_at: now,
-    });
-  }
+  return {
+    ok: true,
+    payment: updated,
+    contractId,
+    abonadoId,
+    account,
+  };
 };
 
+/** Solo envía a SAE vía /v1/pagos/conciliados. No usa /v1/pagos/reportes. */
 export const reconcilePaymentInSae = async (input: {
   supabase: SupabaseClient;
   organizationId: string;
@@ -394,6 +352,15 @@ export const reconcilePaymentInSae = async (input: {
 
   let payment = input.payment;
   const currentSnapshot = readSaePaymentSnapshot(payment.receipt_metadata);
+
+  if (currentSnapshot.registro_at && !currentSnapshot.conciliado_at) {
+    return {
+      ok: false,
+      payment,
+      error: SAE_LEGACY_REPORTES_MESSAGE,
+    };
+  }
+
   if (currentSnapshot.conciliado_at) {
     if (!isFalseAlreadyRegisteredConciliado(payment.receipt_metadata)) {
       return { ok: true, payment, error: null };
@@ -402,7 +369,7 @@ export const reconcilePaymentInSae = async (input: {
       payment_id: payment.id,
     });
     payment = await saveMetadata(input.supabase, payment, {
-      sae_stage: "registrada",
+      sae_stage: "pendiente_conciliar",
       sae_conciliado_at: null,
       sae_conciliado_result: null,
       sae_conciliado_error: null,
@@ -426,40 +393,24 @@ export const reconcilePaymentInSae = async (input: {
     };
   }
 
-  if (!readSaePaymentSnapshot(payment.receipt_metadata).registro_at) {
-    const registered = await registerPaymentInSae({
-      supabase: input.supabase,
-      organizationId: input.organizationId,
+  const prepared = await prepareSaePaymentLocally({
+    supabase: input.supabase,
+    organizationId: input.organizationId,
+    payment,
+    credentials: input.credentials,
+    force: true,
+    forcedAccount: account,
+  });
+  payment = prepared.payment;
+  if (!prepared.ok) {
+    return {
+      ok: false,
       payment,
-      credentials: input.credentials,
-      force: true,
-      forcedAccount: account,
-    });
-    payment = registered.payment;
-    if (!readSaePaymentSnapshot(payment.receipt_metadata).registro_at) {
-      return {
-        ok: false,
-        payment,
-        error:
-          registered.error ||
-          readSaePaymentSnapshot(payment.receipt_metadata).error ||
-          SAE_NO_CONTRACT_MESSAGE,
-      };
-    }
+      error: prepared.error,
+    };
   }
 
-  const snapshot = readSaePaymentSnapshot(payment.receipt_metadata);
-  const contractId = snapshot.abonado_id || snapshot.id_contrato;
-  if (!contractId) {
-    return failure(
-      input.supabase,
-      payment,
-      "error",
-      "sae_conciliado_error",
-      SAE_NO_CONTRACT_MESSAGE,
-    );
-  }
-
+  const contractId = prepared.contractId;
   const monto = paymentAmountForSae(payment);
   const fecha = paymentDateForSae(payment.payment_date);
   const referencia = String(payment.transaction_code || "").trim();
@@ -469,18 +420,12 @@ export const reconcilePaymentInSae = async (input: {
       : !referencia
         ? "El pago no tiene referencia."
         : "La fecha del pago no tiene formato yyyy-mm-dd.";
-    return failure(input.supabase, payment, "error", "sae_conciliado_error", message);
+    return failure(input.supabase, payment, "error", message);
   }
 
   const cambioResolved = await resolveSaeCambio(payment);
   if (!cambioResolved.ok) {
-    return failure(
-      input.supabase,
-      payment,
-      "error",
-      "sae_conciliado_error",
-      cambioResolved.error,
-    );
+    return failure(input.supabase, payment, "error", cambioResolved.error);
   }
 
   const body = buildSaePaymentBody({
@@ -512,12 +457,15 @@ export const reconcilePaymentInSae = async (input: {
     });
     const updated = await saveMetadata(input.supabase, payment, {
       sae_stage: "conciliada",
+      sae_id_contrato: contractId,
+      sae_abonado_id: prepared.abonadoId,
       sae_id_cuba: account.id_cuba,
       sae_banco: account.banco || null,
       sae_numero_cuenta: account.numero_cuenta || null,
       sae_conciliado_at: new Date().toISOString(),
       sae_conciliado_result: readStoredResult(payload),
       sae_conciliado_error: null,
+      sae_prepare_error: null,
       ...(cambioResolved.source === "bcv"
         ? { bcv_rate: Number(cambioResolved.cambio), cambio: cambioResolved.cambio }
         : {}),
@@ -558,7 +506,6 @@ export const reconcilePaymentInSae = async (input: {
       input.supabase,
       payment,
       "error",
-      "sae_conciliado_error",
       explained.message,
       {},
       detail,

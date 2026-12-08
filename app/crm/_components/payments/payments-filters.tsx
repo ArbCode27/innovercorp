@@ -130,7 +130,7 @@ export const PaymentsFilters = ({
       dateRange.to ||
       dateType !== "payment" ||
       status !== "EN_PROCESO" ||
-      saeStage !== "registrada" ||
+      saeStage !== "pendiente_conciliar" ||
       bank !== "all",
   );
 

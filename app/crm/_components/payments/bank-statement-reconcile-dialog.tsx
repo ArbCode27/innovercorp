@@ -40,7 +40,7 @@ import { CRM_SURFACES } from "../../_lib/crm-theme";
 
 const HELD_LABELS = {
   ambiguous: "Varias coincidencias",
-  sin_registrar: "Sin registrar en SAE",
+  sin_registrar: "Registro SAE legado (no conciliable por API)",
   conciliado: "Ya conciliado",
 } as const;
 
@@ -293,7 +293,7 @@ export const BankStatementReconcileDialog = ({
                 </section>
                 <section>
                   <h3 className={`text-sm font-medium ${CRM_SURFACES.textPrimary}`}>
-                    Ambiguos o sin registrar ({preview.held.length})
+                    Ambiguos o no conciliables ({preview.held.length})
                   </h3>
                   <ul className={`mt-1 space-y-1 text-xs ${CRM_SURFACES.textMuted}`}>
                     {preview.held.slice(0, 40).map((item) => (

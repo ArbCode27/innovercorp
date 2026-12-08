@@ -153,7 +153,8 @@ export const POST = async (request: NextRequest) => {
       amountBs: paymentAmountForSae(payment),
       bank: payment.bank,
       status: payment.status,
-      registered: Boolean(snapshot.registro_at),
+      // Conciliables vía /conciliados: en CRM y sin registro legado /reportes.
+      registered: !Boolean(snapshot.registro_at),
       conciliado: Boolean(snapshot.conciliado_at),
     };
   });
@@ -182,7 +183,7 @@ export const POST = async (request: NextRequest) => {
         : `No hay una cuenta de ${bankParsed.data} activa en el catálogo SAE.`
       : "La cuenta del documento no está en el catálogo SAE.";
   } else if (!matched.ready.length) {
-    blockReason = "No hay pagos registrados para conciliar con este documento.";
+      blockReason = "No hay pagos listos para conciliar con este documento.";
   }
 
   const idCuba = account?.id_cuba || "";

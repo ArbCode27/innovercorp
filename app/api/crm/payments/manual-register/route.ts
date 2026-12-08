@@ -7,7 +7,7 @@ import { getCrmSettings } from "@/app/api/crm/_lib/crm-settings";
 import { buildPaymentSuccessMessage } from "@/app/crm/_lib/payment-success-message";
 import { applyPaymentApprovedLabels } from "@/app/api/crm/_lib/conversation-labels";
 import type { CrmPayment } from "@/app/api/crm/_lib/crm-payments";
-import { maybeAutoRegisterSaePayment } from "@/lib/sae/auto-register";
+import { maybePrepareSaePayment } from "@/lib/sae/auto-register";
 
 const GRAPH_API_VERSION = "v19.0";
 
@@ -383,14 +383,14 @@ export async function POST(req: NextRequest) {
 
     if (savedPaymentRecord) {
       try {
-        const registered = await maybeAutoRegisterSaePayment(
+        const prepared = await maybePrepareSaePayment(
           supabase,
           savedPaymentRecord as CrmPayment,
         );
-        if (registered) savedPaymentRecord = registered;
+        if (prepared) savedPaymentRecord = prepared;
       } catch (saeError) {
         console.error(
-          "[MANUAL_REGISTER] sae_auto_register_failed",
+          "[MANUAL_REGISTER] sae_auto_prepare_failed",
           saeError instanceof Error ? saeError.message : saeError,
         );
       }

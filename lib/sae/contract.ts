@@ -11,6 +11,7 @@ export type SaeCredentials = {
 export const SAE_STAGES = [
   "pendiente_contrato",
   "pendiente_cuenta",
+  "pendiente_conciliar",
   "registrada",
   "conciliada",
   "error",
@@ -21,7 +22,8 @@ export type SaeStage = (typeof SAE_STAGES)[number];
 export const SAE_STAGE_LABELS: Record<SaeStage, string> = {
   pendiente_contrato: "Pendiente contrato",
   pendiente_cuenta: "Pendiente cuenta",
-  registrada: "Registrado",
+  pendiente_conciliar: "Pendiente conciliar",
+  registrada: "Registrado (legado)",
   conciliada: "Conciliado",
   error: "Error",
 };
@@ -30,7 +32,7 @@ export const SAE_NO_CONTRACT_MESSAGE =
   "No se encontró un contrato para esta cédula.";
 
 export const SAE_MULTIPLE_CONTRACTS_MESSAGE =
-  "Hay más de un contrato para esta cédula. No se registró el pago.";
+  "Hay más de un contrato para esta cédula. Elige el contrato antes de conciliar.";
 
 export const SAE_MULTIPLE_ACCOUNTS_MESSAGE =
   "Hay varias cuentas de ese banco. Elige la cuenta al conciliar.";
@@ -52,6 +54,9 @@ export const SAE_ACCOUNT_NOT_IN_CATALOG_MESSAGE =
 
 export const SAE_BLOCKED_PAYMENT_MESSAGE =
   "Un pago RECHAZADO o DUPLICADO no se registra ni se concilia.";
+
+export const SAE_LEGACY_REPORTES_MESSAGE =
+  "Este pago ya fue enviado a SAE con el registro antiguo (/reportes). No se puede conciliar por API; gestiona la conciliación en SAE.";
 
 export type SaeAbonadoListItem = {
   abonadoId: string | null;
@@ -436,6 +441,7 @@ export const readSaePaymentSnapshot = (metadata: unknown): SaePaymentSnapshot =>
     stage === "conciliada"
       ? null
       : metadataText(meta, "sae_conciliado_error") ||
+        metadataText(meta, "sae_prepare_error") ||
         metadataText(meta, "sae_registro_error");
 
   return {
@@ -450,12 +456,22 @@ export const readSaePaymentSnapshot = (metadata: unknown): SaePaymentSnapshot =>
   };
 };
 
-export const shouldSkipSaeRegister = (metadata: unknown, force: boolean) => {
+/** True si el pago ya tiene datos locales suficientes y no hace falta re-preparar. */
+export const shouldSkipSaePrepare = (metadata: unknown, force: boolean) => {
   const snapshot = readSaePaymentSnapshot(metadata);
-  if (snapshot.conciliado_at || snapshot.registro_at) return true;
+  if (snapshot.conciliado_at) return true;
+  if (snapshot.registro_at) return true;
   if (force) return false;
-  return snapshot.stage === "error";
+  if (snapshot.stage === "error") return true;
+  return (
+    snapshot.stage === "pendiente_conciliar" &&
+    Boolean(snapshot.id_cuba) &&
+    Boolean(snapshot.abonado_id || snapshot.id_contrato)
+  );
 };
+
+/** @deprecated Use shouldSkipSaePrepare. Kept for older imports/tests. */
+export const shouldSkipSaeRegister = shouldSkipSaePrepare;
 
 export const accountSuffix = (value: unknown) => {
   const digits = digitsOnly(value);

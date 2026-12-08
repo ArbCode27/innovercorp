@@ -874,7 +874,7 @@ const handleSubmitPaymentReceipt = async (
       response: {
         ok: true,
         should_handoff: true,
-        registered_in_sae: reason === "payment_registered_sae",
+        registered_in_sae: false,
         crm_payment_saved: Boolean(extra?.crm_payment_id),
         label_applied: label.applied,
         label_id: label.labelId,
@@ -978,10 +978,8 @@ const handleSubmitPaymentReceipt = async (
   }
 
   const saeSnapshot = readSaePaymentSnapshot(persisted.payment.receipt_metadata);
-  const registeredInSae = saeSnapshot.stage === "registrada";
-  const clientMessage = registeredInSae
-    ? PAYMENT_REGISTERED_MESSAGE
-    : PAYMENT_ADVISOR_REVIEW_MESSAGE;
+  // El bot solo registra en CRM; la conciliación SAE la hace el asesor desde la tabla.
+  const clientMessage = PAYMENT_REGISTERED_MESSAGE;
 
   if (receiptMessage?.id) {
     existingMetadata.payment_submitted = true;
@@ -990,7 +988,7 @@ const handleSubmitPaymentReceipt = async (
   }
 
   return handoffReview(
-    registeredInSae ? "payment_registered_sae" : "payment_sae_needs_advisor",
+    "payment_registered_crm",
     clientMessage,
     {
       payment_submitted: true,
@@ -1000,7 +998,7 @@ const handleSubmitPaymentReceipt = async (
       payment_amount_usd: amountUsd,
       crm_payment_id: persisted.payment.id,
       sae_stage: saeSnapshot.stage,
-      sae_registered: registeredInSae,
+      sae_registered: false,
       pending_receipt: null,
     },
   );

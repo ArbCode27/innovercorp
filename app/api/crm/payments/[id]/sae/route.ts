@@ -5,7 +5,7 @@ import {
   SAE_ACCOUNT_NOT_IN_CATALOG_MESSAGE,
   SAE_BLOCKED_PAYMENT_MESSAGE,
 } from "@/lib/sae/contract";
-import { presentSaePayment, reconcilePaymentInSae, registerPaymentInSae } from "@/lib/sae/payments-flow";
+import { presentSaePayment, reconcilePaymentInSae } from "@/lib/sae/payments-flow";
 import { loadOrganization, loadSaeCredentials } from "@/lib/sae/store";
 import { requireCrmSession } from "../../../_lib/crm-session";
 
@@ -13,8 +13,8 @@ export const dynamic = "force-dynamic";
 
 const bodySchema = z.object({
   agent_id: z.coerce.number().int().positive().optional(),
-  action: z.enum(["registrar", "conciliar"]),
-  id_cuba: z.string().trim().min(1).max(80).optional(),
+  action: z.enum(["conciliar"]),
+  id_cuba: z.string().trim().min(1).max(80),
 });
 
 const paymentBelongsToOrganization = async (
@@ -48,13 +48,6 @@ export const POST = async (
   if (!parsed.success) {
     return NextResponse.json(
       { error: parsed.error.issues[0]?.message || "Datos inválidos" },
-      { status: 400 },
-    );
-  }
-
-  if (parsed.data.action === "conciliar" && !parsed.data.id_cuba) {
-    return NextResponse.json(
-      { error: "La conciliación exige id_cuba" },
       { status: 400 },
     );
   }
@@ -95,22 +88,13 @@ export const POST = async (
 
   let result;
   try {
-    result =
-      parsed.data.action === "conciliar"
-        ? await reconcilePaymentInSae({
-            supabase: session.supabase,
-            organizationId: session.organizationId,
-            payment,
-            credentials: loaded.credentials,
-            idCuba: parsed.data.id_cuba || "",
-          })
-        : await registerPaymentInSae({
-            supabase: session.supabase,
-            organizationId: session.organizationId,
-            payment,
-            credentials: loaded.credentials,
-            force: true,
-          });
+    result = await reconcilePaymentInSae({
+      supabase: session.supabase,
+      organizationId: session.organizationId,
+      payment,
+      credentials: loaded.credentials,
+      idCuba: parsed.data.id_cuba,
+    });
   } catch (error) {
     return NextResponse.json(
       {

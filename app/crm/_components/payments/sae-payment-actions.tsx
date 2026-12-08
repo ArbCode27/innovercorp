@@ -52,8 +52,10 @@ export const SaePaymentActions = ({
     .filter((value): value is string => typeof value === "string" && Boolean(value.trim()))
     .join(" · ");
   const falseConciliado = isFalseAlreadyRegisteredConciliado(payment.receipt_metadata);
-  const canReconcileDirect = Boolean(snapshot.registro_at && snapshot.id_cuba);
-  const needsReconcile = !snapshot.conciliado_at || falseConciliado;
+  const legacyReportes = Boolean(snapshot.registro_at) && !snapshot.conciliado_at;
+  const canReconcileDirect = Boolean(snapshot.id_cuba) && !legacyReportes;
+  const needsReconcile =
+    !legacyReportes && (!snapshot.conciliado_at || falseConciliado);
   const blocked = payment.status === "RECHAZADO" || payment.status === "DUPLICADO";
   const [isWorking, setIsWorking] = useState(false);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
@@ -74,28 +76,11 @@ export const SaePaymentActions = ({
       throw new Error(payload.error || "No se pudo actualizar SAE");
     }
     if (payload.already_in_sae) {
-      toast.success("Ya estaba registrada en SAE");
+      toast.success("Ya estaba conciliado en SAE");
       return;
     }
     const next = readSaePaymentSnapshot(payload.payment?.receipt_metadata);
     toast.success(next.label ? `SAE: ${next.label}` : "SAE actualizado");
-  };
-
-  const handleRegister = async () => {
-    if (!agentId || isWorking) return;
-    setIsWorking(true);
-    try {
-      const response = await fetch(`/api/crm/payments/${payment.id}/sae`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ agent_id: agentId, action: "registrar" }),
-      });
-      await applyResult(response);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "No se pudo registrar en SAE");
-    } finally {
-      setIsWorking(false);
-    }
   };
 
   const handleOpenReconcile = async () => {
@@ -114,7 +99,7 @@ export const SaePaymentActions = ({
       };
       if (!response.ok) throw new Error(payload.error || "No se pudo cargar el catálogo");
       setAccounts(payload.data || []);
-      setAccountId(payload.data?.[0]?.id_cuba || "");
+      setAccountId(snapshot.id_cuba || payload.data?.[0]?.id_cuba || "");
     } catch (error) {
       setAccounts([]);
       setAccountsError(
@@ -181,35 +166,26 @@ export const SaePaymentActions = ({
           {snapshot.error}
         </p>
       ) : null}
-      {agentId && !blocked ? (
+      {legacyReportes ? (
+        <p className="line-clamp-2 text-[11px] text-amber-700 dark:text-amber-300">
+          Registro SAE legado: concilia en SAE
+        </p>
+      ) : null}
+      {agentId && !blocked && needsReconcile ? (
         <div className="flex flex-wrap gap-1">
-          {!snapshot.registro_at && needsReconcile ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="h-7 px-2 text-[11px]"
-              disabled={isWorking}
-              onClick={() => void handleRegister()}
-              aria-label="Registrar pago en SAE">
-              {isWorking ? <Loader2 className="size-3 animate-spin" /> : null}
-              Registrar
-            </Button>
-          ) : null}
-          {needsReconcile ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              className="h-7 px-2 text-[11px]"
-              disabled={isWorking}
-              onClick={() =>
-                void (canReconcileDirect ? handleReconcileDirect() : handleOpenReconcile())
-              }
-              aria-label="Conciliar pago en SAE">
-              {falseConciliado ? "Reintentar conciliar" : "Conciliar"}
-            </Button>
-          ) : null}
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            className="h-7 px-2 text-[11px]"
+            disabled={isWorking}
+            onClick={() =>
+              void (canReconcileDirect ? handleReconcileDirect() : handleOpenReconcile())
+            }
+            aria-label="Conciliar pago en SAE">
+            {isWorking ? <Loader2 className="size-3 animate-spin" /> : null}
+            {falseConciliado ? "Reintentar conciliar" : "Conciliar"}
+          </Button>
         </div>
       ) : null}
 
@@ -218,7 +194,8 @@ export const SaePaymentActions = ({
           <DialogHeader>
             <DialogTitle>Conciliar en SAE</DialogTitle>
             <DialogDescription>
-              Elige la cuenta del catálogo. Si el pago aún no está registrado, se envía con esta cuenta y después se concilia.
+              Elige la cuenta del catálogo. Se envía solo la conciliación a SAE
+              (/pagos/conciliados); el pago ya está registrado en el CRM.
             </DialogDescription>
           </DialogHeader>
           {isLoadingAccounts ? (

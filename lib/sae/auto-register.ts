@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { CrmPayment } from "@/app/api/crm/_lib/crm-payments";
-import { registerPaymentInSae } from "./payments-flow";
+import { prepareSaePaymentLocally } from "./payments-flow";
 import { loadSaeCredentials } from "./store";
 
 const resolvePaymentOrganizationId = async (
@@ -32,7 +32,11 @@ const resolvePaymentOrganizationId = async (
   return String(data[0].organization_id);
 };
 
-export const maybeAutoRegisterSaePayment = async (
+/**
+ * Prepara contrato/cuenta en metadata local. No envía nada a SAE.
+ * La conciliación se hace después desde la tabla de pagos.
+ */
+export const maybePrepareSaePayment = async (
   supabase: SupabaseClient,
   payment: CrmPayment,
 ) => {
@@ -50,7 +54,7 @@ export const maybeAutoRegisterSaePayment = async (
       return payment;
     }
 
-    const result = await registerPaymentInSae({
+    const result = await prepareSaePaymentLocally({
       supabase,
       organizationId,
       payment,
@@ -60,9 +64,12 @@ export const maybeAutoRegisterSaePayment = async (
     return result.payment;
   } catch (error) {
     console.error(
-      "[SAE] auto_register_failed",
+      "[SAE] auto_prepare_failed",
       error instanceof Error ? error.message : error,
     );
     return payment;
   }
 };
+
+/** @deprecated Use maybePrepareSaePayment. */
+export const maybeAutoRegisterSaePayment = maybePrepareSaePayment;

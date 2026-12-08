@@ -10,7 +10,7 @@ export const dynamic = "force-dynamic";
 
 const paymentSchema = z.object({
   agent_id: z.coerce.number().int().positive().optional(),
-  modo: z.enum(["reportes", "conciliados"]).optional(),
+  modo: z.literal("conciliados").optional(),
   id_contrato: z.string().trim().min(1).max(80),
   id_cuba: z.string().trim().min(1).max(80),
   monto: z.union([z.number(), z.string()]),
@@ -71,7 +71,7 @@ export const POST = async (request: NextRequest) => {
     );
   }
 
-  const modo = parsed.data.modo || "reportes";
+  const modo = "conciliados" as const;
   const payload = buildSaePaymentBody({
     modo,
     id_contrato: parsed.data.id_contrato,

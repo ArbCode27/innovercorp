@@ -266,9 +266,19 @@ describe("pagos SAE", () => {
     expect(snapshot.error).toBe("rechazado");
   });
 
-  it("reintenta pendiente y no reintenta un rechazo ni un pago ya reportado", () => {
+  it("omite re-preparar si ya está listo, en error o legado; force reaplica excepto legado", () => {
     expect(shouldSkipSaeRegister({ sae_stage: "pendiente_contrato" }, false)).toBe(false);
     expect(shouldSkipSaeRegister({ sae_stage: "pendiente_cuenta" }, false)).toBe(false);
+    expect(
+      shouldSkipSaeRegister(
+        {
+          sae_stage: "pendiente_conciliar",
+          sae_id_cuba: "1",
+          sae_id_contrato: "c1",
+        },
+        false,
+      ),
+    ).toBe(true);
     expect(shouldSkipSaeRegister({ sae_stage: "error" }, false)).toBe(true);
     expect(shouldSkipSaeRegister({ sae_stage: "error" }, true)).toBe(false);
     expect(shouldSkipSaeRegister({ sae_registro_at: "2026-11-30T00:00:00Z" }, true)).toBe(true);

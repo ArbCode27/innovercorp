@@ -112,7 +112,7 @@ export const PaymentsView = ({
   const [dateRange, setDateRange] = useState<PaymentsDateRange>(DEFAULT_DATE_RANGE);
   const [dateType, setDateType] = useState<PaymentDateType>("payment");
   const [status, setStatus] = useState<CrmPaymentStatus | "all">("EN_PROCESO");
-  const [saeStage, setSaeStage] = useState<SaeStage | "all">("registrada");
+  const [saeStage, setSaeStage] = useState<SaeStage | "all">("pendiente_conciliar");
   const [bank, setBank] = useState("all");
   const [page, setPage] = useState(1);
   const [payments, setPayments] = useState<CrmPayment[]>([]);
@@ -251,7 +251,7 @@ export const PaymentsView = ({
     setDateRange(DEFAULT_DATE_RANGE());
     setDateType("payment");
     setStatus("EN_PROCESO");
-    setSaeStage("registrada");
+    setSaeStage("pendiente_conciliar");
     setBank("all");
     setPage(1);
   };
@@ -690,6 +690,14 @@ export const PaymentsView = ({
       snapshot.conciliado_at &&
       !isFalseAlreadyRegisteredConciliado(payment.receipt_metadata)
     ) {
+      void handlePaymentAction(paymentId, "approve");
+      return;
+    }
+    // Legado /reportes: no se puede conciliar por API; solo aprobar en CRM.
+    if (snapshot.registro_at) {
+      toast.message("Conciliación SAE legado", {
+        description: "Este pago ya fue enviado con el registro antiguo. Aprueba en CRM y concilia en SAE si aplica.",
+      });
       void handlePaymentAction(paymentId, "approve");
       return;
     }

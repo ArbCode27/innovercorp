@@ -18,7 +18,7 @@ import {
 } from "@/app/api/crm/_lib/payment-review-ownership";
 import { buildPaymentSuccessMessage } from "@/app/crm/_lib/payment-success-message";
 import { SAE_STAGES } from "@/lib/sae/contract";
-import { maybeAutoRegisterSaePayment } from "@/lib/sae/auto-register";
+import { maybePrepareSaePayment } from "@/lib/sae/auto-register";
 
 type PaymentWithLatestInvoice = Awaited<
   ReturnType<typeof listCrmPayments>
@@ -500,11 +500,11 @@ export async function PUT(req: NextRequest) {
 
     let saved = updated;
     try {
-      const registered = await maybeAutoRegisterSaePayment(supabase, updated);
-      if (registered) saved = registered;
+      const prepared = await maybePrepareSaePayment(supabase, updated);
+      if (prepared) saved = prepared;
     } catch (saeError) {
       console.error(
-        "[CRM_PAYMENTS] sae_auto_register_failed",
+        "[CRM_PAYMENTS] sae_auto_prepare_failed",
         saeError instanceof Error ? saeError.message : saeError,
       );
     }

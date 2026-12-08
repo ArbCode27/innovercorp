@@ -4,13 +4,16 @@ import {
 } from "@/lib/sae/contract";
 import type { CrmPayment } from "./payments";
 
+/** Listo para POST /api/crm/payments/:id/sae action=conciliar (solo /v1/pagos/conciliados). */
 export const isPaymentReadyToReconcile = (payment: {
   status: string;
   receipt_metadata?: unknown;
 }) => {
   if (payment.status === "RECHAZADO" || payment.status === "DUPLICADO") return false;
   const snapshot = readSaePaymentSnapshot(payment.receipt_metadata);
-  if (!snapshot.registro_at || !snapshot.id_cuba) return false;
+  // Legado: ya enviado por /reportes; no se puede usar /conciliados.
+  if (snapshot.registro_at) return false;
+  if (!snapshot.id_cuba) return false;
   if (!snapshot.conciliado_at) return true;
   return isFalseAlreadyRegisteredConciliado(payment.receipt_metadata);
 };
