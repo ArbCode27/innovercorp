@@ -1,6 +1,6 @@
 "use client";
 
-import type { KeyboardEvent } from "react";
+import { useState, type KeyboardEvent } from "react";
 import {
   Check,
   Coins,
@@ -13,11 +13,14 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { cn } from "@/lib/utils";
 import {
   formatPaymentAmount,
   type CrmPaymentBankStat,
 } from "../../_lib/payments";
+
+type BankAnalyticsMode = "approved" | "registered";
 
 interface PaymentsBankCardsProps {
   bankStats: CrmPaymentBankStat[];
@@ -117,11 +120,30 @@ const getBankMeta = (bank: string) => {
   };
 };
 
+const getStatDisplay = (stat: CrmPaymentBankStat, mode: BankAnalyticsMode) => {
+  if (mode === "registered") {
+    return {
+      amount: stat.totalAmount,
+      count: stat.totalPayments,
+      countLabel: stat.totalPayments === 1 ? "registrado" : "registrados",
+    };
+  }
+
+  return {
+    amount: stat.approvedAmount,
+    count: stat.approvedCount,
+    countLabel: stat.approvedCount === 1 ? "aprobado" : "aprobados",
+  };
+};
+
 export const PaymentsBankCards = ({
   bankStats,
   selectedBank,
   onSelectBank,
 }: PaymentsBankCardsProps) => {
+  const [analyticsMode, setAnalyticsMode] =
+    useState<BankAnalyticsMode>("approved");
+
   if (!bankStats.length) return null;
 
   const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>, bankName: string) => {
@@ -132,29 +154,60 @@ export const PaymentsBankCards = ({
   };
 
   const isBankFiltered = selectedBank !== "all";
+  const isApprovedMode = analyticsMode === "approved";
 
   return (
     <div className="space-y-2">
-      <div className="flex items-center justify-between px-0.5">
-        <div className="flex items-center gap-2">
+      <div className="flex flex-col gap-2 px-0.5 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             Ingresos Recibidos por Banco
           </span>
           <span className="text-[11px] text-muted-foreground">
-            (Solo pagos aprobados · Clic para filtrar)
+            {isApprovedMode
+              ? "(Solo pagos aprobados · Clic para filtrar)"
+              : "(Todos los pagos registrados · Clic para filtrar)"}
           </span>
         </div>
 
-        {isBankFiltered ? (
-          <button
-            type="button"
-            onClick={() => onSelectBank("all")}
-            className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-primary hover:underline focus:outline-hidden"
-            aria-label="Quitar filtro de banco">
-            <X className="size-3" aria-hidden="true" />
-            Mostrar todos los bancos
-          </button>
-        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          <ToggleGroup
+            type="single"
+            value={analyticsMode}
+            onValueChange={(value) => {
+              if (value === "approved" || value === "registered") {
+                setAnalyticsMode(value);
+              }
+            }}
+            variant="outline"
+            size="sm"
+            className="gap-0 rounded-lg border border-border/70 bg-background/60 p-0.5"
+            aria-label="Modo de analíticas por banco">
+            <ToggleGroupItem
+              value="approved"
+              aria-label="Contabilizar solo pagos aprobados"
+              className="h-7 rounded-md px-2.5 text-[11px] data-[state=on]:bg-primary/15 data-[state=on]:text-primary">
+              Aprobados
+            </ToggleGroupItem>
+            <ToggleGroupItem
+              value="registered"
+              aria-label="Contabilizar todos los pagos registrados"
+              className="h-7 rounded-md px-2.5 text-[11px] data-[state=on]:bg-primary/15 data-[state=on]:text-primary">
+              Registrados
+            </ToggleGroupItem>
+          </ToggleGroup>
+
+          {isBankFiltered ? (
+            <button
+              type="button"
+              onClick={() => onSelectBank("all")}
+              className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-primary hover:underline focus:outline-hidden"
+              aria-label="Quitar filtro de banco">
+              <X className="size-3" aria-hidden="true" />
+              Mostrar todos los bancos
+            </button>
+          ) : null}
+        </div>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
@@ -162,6 +215,7 @@ export const PaymentsBankCards = ({
           const meta = getBankMeta(stat.bank);
           const Icon = meta.icon;
           const isSelected = selectedBank === stat.bank;
+          const display = getStatDisplay(stat, analyticsMode);
 
           return (
             <Card
@@ -209,8 +263,7 @@ export const PaymentsBankCards = ({
                     <Badge
                       variant="outline"
                       className="border-border/60 text-[10px] font-normal text-muted-foreground">
-                      {stat.approvedCount}{" "}
-                      {stat.approvedCount === 1 ? "aprobado" : "aprobados"}
+                      {display.count} {display.countLabel}
                     </Badge>
                   )}
                 </div>
@@ -218,20 +271,46 @@ export const PaymentsBankCards = ({
                 <div className="mt-3">
                   <div className="flex items-baseline justify-between gap-2">
                     <p className="text-xl font-bold tracking-tight text-foreground sm:text-2xl">
-                      {formatPaymentAmount(stat.approvedAmount)}
+                      {formatPaymentAmount(display.amount)}
                     </p>
-                    <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-                      {stat.approvedCount} {stat.approvedCount === 1 ? "aprobado" : "aprobados"}
+                    <span
+                      className={cn(
+                        "text-[11px] font-medium",
+                        isApprovedMode
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : "text-sky-600 dark:text-sky-400",
+                      )}>
+                      {display.count} {display.countLabel}
                     </span>
                   </div>
                   <p className="mt-1 text-[11px] text-muted-foreground">
                     {stat.totalPayments > 0 ? (
-                      <>
-                        <span>Total registrados: {stat.totalPayments}</span>
-                        {stat.inProcessCount > 0 ? (
-                          <span> · {stat.inProcessCount} en proceso ({formatPaymentAmount(stat.inProcessAmount)})</span>
-                        ) : null}
-                      </>
+                      isApprovedMode ? (
+                        <>
+                          <span>Total registrados: {stat.totalPayments}</span>
+                          {stat.inProcessCount > 0 ? (
+                            <span>
+                              {" "}
+                              · {stat.inProcessCount} en proceso (
+                              {formatPaymentAmount(stat.inProcessAmount)})
+                            </span>
+                          ) : null}
+                        </>
+                      ) : (
+                        <>
+                          <span>
+                            Aprobados: {stat.approvedCount} (
+                            {formatPaymentAmount(stat.approvedAmount)})
+                          </span>
+                          {stat.inProcessCount > 0 ? (
+                            <span>
+                              {" "}
+                              · {stat.inProcessCount} en proceso (
+                              {formatPaymentAmount(stat.inProcessAmount)})
+                            </span>
+                          ) : null}
+                        </>
+                      )
                     ) : (
                       "Sin pagos en este período"
                     )}
