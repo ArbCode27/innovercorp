@@ -429,8 +429,8 @@ export const PaymentApprovalSettingsSection = ({
         {/* Helper footnote */}
         <p className="mt-3 text-xs text-muted-foreground">
           Nota: Al aprobar un pago, además de aplicar estas etiquetas, el sistema
-          retirará automáticamente la etiqueta <code>Verificar pago</code> si
-          estaba presente en la conversación.
+          siempre asigna <code>CONCILIADO</code> y retira automáticamente{" "}
+          <code>Verificar pago</code> si estaba presente en la conversación.
         </p>
 
         {!isAdmin ? (

@@ -3,14 +3,21 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 export type CrmAutoLabelKey =
   | "verificar_pago"
   | "pagado_api"
+  | "conciliado"
   | "soporte"
   | "ia_error";
 
 const LOG_PREFIX = "[CRM_LABELS]";
 
+/** Fallback fijo cuando no hay env ni match por nombre (label CRM "CONCILIADO"). */
+const LABEL_DEFAULT_IDS: Partial<Record<CrmAutoLabelKey, number>> = {
+  conciliado: 61,
+};
+
 const LABEL_ENV_KEYS: Record<CrmAutoLabelKey, string> = {
   verificar_pago: "CRM_LABEL_VERIFICAR_PAGO_ID",
   pagado_api: "CRM_LABEL_PAGADO_API_ID",
+  conciliado: "CRM_LABEL_CONCILIADO_ID",
   soporte: "CRM_LABEL_SOPORTE_ID",
   ia_error: "CRM_LABEL_IA_ERROR_ID",
 };
@@ -19,6 +26,7 @@ const LABEL_ENV_KEYS: Record<CrmAutoLabelKey, string> = {
 const LABEL_NAME_CANDIDATES: Record<CrmAutoLabelKey, string[]> = {
   verificar_pago: ["verificar pago", "verificar_pago", "verificacion de pago"],
   pagado_api: ["pagado api", "pagado_api", "pago api"],
+  conciliado: ["conciliado", "conciliada"],
   soporte: ["soporte", "soporte tecnico", "soporte técnico", "falla tecnica"],
   ia_error: [
     "ia error",
@@ -80,7 +88,9 @@ export const resolveAutoLabelId = async (
 ): Promise<number | null> => {
   const fromEnv = resolveLabelIdFromEnv(key);
   if (fromEnv) return fromEnv;
-  return resolveLabelIdByName(supabase, key);
+  const fromName = await resolveLabelIdByName(supabase, key);
+  if (fromName) return fromName;
+  return LABEL_DEFAULT_IDS[key] ?? null;
 };
 
 const readConversationLabelIds = (value: unknown): number[] => {
@@ -225,7 +235,8 @@ export const removeConversationLabel = async (
 };
 
 /**
- * After payment approval: apply configured labels (or fallback to PAGADO API) and drop Verificar pago if present.
+ * After payment approval: apply configured labels (or fallback to PAGADO API),
+ * always apply CONCILIADO (id 61), and drop Verificar pago if present.
  */
 export const applyPaymentApprovedLabels = async (
   supabase: SupabaseClient,
@@ -239,13 +250,21 @@ export const applyPaymentApprovedLabels = async (
   const hasConfiguredLabels =
     Array.isArray(configuredLabelIds) && configuredLabelIds.length > 0;
 
+  const verificarPagoId = await resolveAutoLabelId(supabase, "verificar_pago");
+  const pagadoApiId = await resolveAutoLabelId(supabase, "pagado_api");
+  const conciliadoId = await resolveAutoLabelId(supabase, "conciliado");
+
   if (hasConfiguredLabels) {
     const validConfiguredIds = configuredLabelIds
       .map(Number)
       .filter((id) => Number.isFinite(id) && id > 0);
 
-    const verificarPagoId = await resolveAutoLabelId(supabase, "verificar_pago");
-    const pagadoApiId = await resolveAutoLabelId(supabase, "pagado_api");
+    const labelsToApply = Array.from(
+      new Set([
+        ...validConfiguredIds,
+        ...(conciliadoId ? [conciliadoId] : []),
+      ]),
+    );
 
     const { data: conversation, error: readError } = await supabase
       .from("conversations")
@@ -269,7 +288,7 @@ export const applyPaymentApprovedLabels = async (
     const filteredCurrent = verificarPagoId
       ? currentIds.filter((id) => id !== verificarPagoId)
       : currentIds;
-    const nextIds = Array.from(new Set([...filteredCurrent, ...validConfiguredIds]));
+    const nextIds = Array.from(new Set([...filteredCurrent, ...labelsToApply]));
 
     const { error: updateError } = await supabase
       .from("conversations")
@@ -282,7 +301,7 @@ export const applyPaymentApprovedLabels = async (
     if (updateError) {
       console.warn(`${LOG_PREFIX} configured_labels_apply_failed`, {
         conversationId,
-        validConfiguredIds,
+        labelsToApply,
         error: updateError.message,
       });
       return {
@@ -293,9 +312,9 @@ export const applyPaymentApprovedLabels = async (
     }
 
     return {
-      appliedLabelIds: validConfiguredIds,
+      appliedLabelIds: labelsToApply,
       pagadoApi: {
-        applied: pagadoApiId ? validConfiguredIds.includes(pagadoApiId) : false,
+        applied: pagadoApiId ? labelsToApply.includes(pagadoApiId) : false,
         labelId: pagadoApiId,
       },
       verificarPagoRemoved: Boolean(
@@ -309,13 +328,20 @@ export const applyPaymentApprovedLabels = async (
     conversationId,
     "pagado_api",
   );
+  const conciliado = await ensureConversationLabel(
+    supabase,
+    conversationId,
+    "conciliado",
+  );
   const removed = await removeConversationLabel(
     supabase,
     conversationId,
     "verificar_pago",
   );
   return {
-    appliedLabelIds: pagadoApi.labelId ? [pagadoApi.labelId] : [],
+    appliedLabelIds: [pagadoApi.labelId, conciliado.labelId].filter(
+      (id): id is number => typeof id === "number" && id > 0,
+    ),
     pagadoApi,
     verificarPagoRemoved: removed.removed,
   };
