@@ -352,7 +352,6 @@ export const formatPaymentAmountDisplay = (
 
 export const isPaymentReadyForApproval = (payment: {
   status: CrmPaymentStatus;
-  wispro_client_id: string | null;
   cedula: string | null;
   bank: string | null;
   transaction_code: string | null;
@@ -365,9 +364,9 @@ export const isPaymentReadyForApproval = (payment: {
   const rawRef = String(payment.transaction_code || "").trim();
   const hasValidRef = digitsOnly(rawRef).length > 0 || rawRef.length >= 3;
 
+  // Conciliación SAE: no requiere Wispro.
   return Boolean(
-    payment.wispro_client_id?.trim() &&
-      digitsOnly(payment.cedula) &&
+    digitsOnly(payment.cedula) &&
       String(payment.bank || "").trim() &&
       hasValidRef &&
       Number(payment.amount) > 0,

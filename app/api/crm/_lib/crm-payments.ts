@@ -177,7 +177,6 @@ const trimOrNull = (value: string | null | undefined) => {
 
 export const isCrmPaymentReadyForApproval = (payment: {
   status: string;
-  wispro_client_id: string | null;
   cedula: string | null;
   bank: string | null;
   transaction_code: string | null;
@@ -187,9 +186,9 @@ export const isCrmPaymentReadyForApproval = (payment: {
     return false;
   }
 
+  // Conciliación SAE: no requiere Wispro.
   return Boolean(
-    payment.wispro_client_id?.trim() &&
-      digitsOnly(payment.cedula) &&
+    digitsOnly(payment.cedula) &&
       trimOrNull(payment.bank) &&
       digitsOnly(payment.transaction_code) &&
       Number(payment.amount) > 0,
@@ -994,7 +993,7 @@ export const approveCrmPayment = async (
           response: {
             note:
               input.manualNote ||
-              "Aprobado manualmente en CRM (registrado previamente de forma manual en Wispro)",
+              "Aprobado manualmente en CRM (sin envío a SAE)",
           },
           registered_at: new Date().toISOString(),
         }
