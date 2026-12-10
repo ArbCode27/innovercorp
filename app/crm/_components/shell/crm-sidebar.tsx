@@ -16,6 +16,7 @@ import {
   Users,
   Wallet,
   Wrench,
+  HardHat,
 } from "lucide-react";
 import {
   DropdownMenu,
@@ -51,6 +52,7 @@ const icons = {
   clients: Users,
   payments: Wallet,
   tickets: Ticket,
+  installations: HardHat,
   performance: Trophy,
   labels: Tags,
   agents: Bot,

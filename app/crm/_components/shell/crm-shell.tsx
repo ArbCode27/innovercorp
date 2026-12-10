@@ -23,6 +23,7 @@ import { SupervisorsView } from "../supervisors/supervisors-view";
 import { TechniciansView } from "../technicians/technicians-view";
 import { PaymentsView } from "../payments/payments-view";
 import { TicketsView } from "../tickets/tickets-view";
+import { InstallationsView } from "../installations/installations-view";
 import { PerformanceView } from "../performance/performance-view";
 import { CrmAppearanceHydrator } from "./crm-appearance-hydrator";
 import { CrmMobileNav, CrmSidebar } from "./crm-sidebar";
@@ -267,6 +268,7 @@ export const CrmShell = () => {
                 onCasosChanged={refreshOpenCasos}
               />
             ) : null}
+            {activeView === "installations" ? <InstallationsView /> : null}
             {activeView === "performance" ? <PerformanceView /> : null}
             {activeView === "labels" ? (
               <LabelsView

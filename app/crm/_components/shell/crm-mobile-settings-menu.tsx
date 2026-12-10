@@ -11,6 +11,7 @@ import {
   Users,
   Wallet,
   Wrench,
+  HardHat,
 } from "lucide-react";
 import {
   DropdownMenu,
@@ -30,6 +31,7 @@ const SETTINGS_ITEMS: Array<{ id: CrmView; label: string; icon: typeof Users }> 
   { id: "clients", label: "Clientes", icon: Users },
   { id: "payments", label: "Pagos", icon: Wallet },
   { id: "tickets", label: "Tickets", icon: Ticket },
+  { id: "installations", label: "Instalaciones", icon: HardHat },
   { id: "performance", label: "Rendimiento", icon: Trophy },
   { id: "quick-replies", label: "Respuestas rápidas", icon: MessageSquareQuote },
   { id: "labels", label: "Etiquetas", icon: Tags },
