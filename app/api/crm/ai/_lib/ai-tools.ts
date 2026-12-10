@@ -104,6 +104,11 @@ export const getClientTicketArgsSchema = z.object({});
 export const listMyPendingTicketsArgsSchema = z.object({
   offset: z.coerce.number().int().min(0).optional().default(0),
   scope: z.enum(["pending", "done", "all"]).optional().default("pending"),
+  temporal: z.enum(["today", "tomorrow", "all"]).optional().default("all"),
+  queue: z
+    .enum(["all", "tickets", "installations"])
+    .optional()
+    .default("all"),
   cedula: z.preprocess(
     (value) => {
       if (value == null || value === "") return null;
@@ -282,13 +287,25 @@ export const AI_TOOL_DECLARATIONS = [
   {
     name: LIST_MY_PENDING_TICKETS_TOOL,
     description:
-      "SOLO si el remitente es un empleado/técnico Wispro. ENVÍA por WhatsApp un listado de texto de sus tickets pendientes (solo nombre, título y ubicación; SIN fotos ni ficha). Si delivered=true no escribas nada más. Si pide la ficha o el detalle de UN caso, usa get_my_ticket_detail.",
+      "SOLO si el remitente es un empleado/técnico. ENVÍA por WhatsApp un listado de texto de sus trabajos pendientes: tickets de soporte e instalaciones (nombre, título/tipo y ubicación; SIN fotos ni ficha). Si pide solo instalaciones usa queue='installations'. Si pide las de hoy usa temporal='today'. Si delivered=true no escribas nada más. Si pide la ficha o el detalle de UN caso, usa get_my_ticket_detail.",
     parameters: {
       type: "object",
       properties: {
         offset: {
           type: "number",
           description: "Saltar N tickets si pidió el siguiente lote.",
+        },
+        temporal: {
+          type: "string",
+          enum: ["today", "tomorrow", "all"],
+          description:
+            "today si pide las del día/hoy; tomorrow si pide mañana; all en cualquier otro caso.",
+        },
+        queue: {
+          type: "string",
+          enum: ["all", "tickets", "installations"],
+          description:
+            "installations si pide solo instalaciones/órdenes de instalación; tickets si pide solo soporte; all para pendientes/ruta/casos en general.",
         },
         cedula: {
           type: "string",
@@ -399,9 +416,9 @@ export const AI_TOOLS_CONTRACT_PROMPT = `Herramientas disponibles (obligatorio r
 4) submit_payment_receipt — registra el comprobante en SAE (nunca en Wispro). Requiere cédula, monto, banco y referencia. Si el comprobante muestra la cuenta destino, pasa account_last_digits (últimos 4). Si la cédula no está en SAE, o SAE no completa el registro, el sistema hace handoff con la imagen y la cédula. Confirma solo el texto que devuelve la tool.
 5) escalate_to_human — category=support al cerrar diagnóstico; category=general si pide humano. NO al solo recibir comprobante.
 6) get_client_ticket — ticket abierto de ESTE cliente (número, estado, ventana). Si el remitente es técnico, NO la uses.
-7) list_my_pending_tickets — SOLO técnicos identificados. Envía un listado de texto (nombre, título, ubicación). SIN fotos ni ficha. Si delivered=true, no escribas nada más.
-8) get_my_ticket_detail — SOLO técnicos identificados. Envía la ficha completa de UN caso (con foto). Pasa public_id, client_name o list_index. Si delivered=true, no escribas nada más.
-9) finalize_my_ticket — SOLO técnicos identificados. Cierra el ticket en el CRM. Requiere OBLIGATORIAMENTE una sola observación o reporte del trabajo técnico realizado (observation). El técnico puede dar esta observación por escrito o mediante nota de voz (audio transcrito). Si el técnico solo dice "listo", "ya terminé" o "cierra" sin dar observación, NO cierres el ticket: pídele la observación en una sola frase breve. Cuando el técnico la dé (por audio o texto), llama la tool pasando public_id/client_name y observation. Confirma el cierre en una frase corta. No ofrezcas el listado ni menciones sistemas internos.
+7) list_my_pending_tickets — SOLO técnicos identificados. Envía un listado de texto de tickets e instalaciones (nombre, título/tipo, ubicación). SIN fotos ni ficha. Si pide instalaciones usa queue='installations'. Si pide las de hoy usa temporal='today'. Si delivered=true, no escribas nada más.
+8) get_my_ticket_detail — SOLO técnicos identificados. Envía la ficha completa de UN ticket o instalación (con foto de fachada). Pasa public_id, client_name o list_index. Si delivered=true, no escribas nada más.
+9) finalize_my_ticket — SOLO técnicos identificados. Cierra un ticket o una instalación asignada en el CRM. Requiere OBLIGATORIAMENTE una sola observación o reporte del trabajo realizado (observation). El técnico puede dar esta observación por escrito o mediante nota de voz (audio transcrito). Si el técnico solo dice "listo", "ya terminé" o "cierra" sin dar observación, NO cierres: pídele la observación en una sola frase breve. Cuando el técnico la dé (por audio o texto), llama la tool pasando public_id/client_name y observation. Confirma el cierre en una frase corta. No ofrezcas el listado ni menciones sistemas internos.
 10) get_technician_assigned_tickets — SOLO supervisores (rol=supervisor_wispro). Pasa el nombre TAL CUAL lo dijo el gerente (no lo corrijas). Si el gerente pide los tickets en general o de todo el equipo (ej: todos, equipo, general, tickets de hoy, resueltos de hoy), pasa technician_name='todos'. El sistema resuelve contra el catálogo (resolved/ambiguous/not_found). No inventes nombres. Si pide tickets resueltos, usa scope='done' (por defecto scope='pending'). Si pide hoy, usa temporal='today'. mode=list envía el listado; mode=summary para conteos. Si delivered=true, no escribas nada más. Si pide SUS propios tickets ('mis tickets', 'mi ruta', 'lo mío'), usa list_my_pending_tickets.
 
 Tasa BCV / bolívares (CRÍTICO):
@@ -427,12 +444,12 @@ Tickets y técnicos:
 - Intención informal de cierre (esa de sandra, ya esa, listo esa visita, finaliza key): llama finalize_my_ticket con client_name o public_id de la cola. No pidas el número si hay un match único o un solo pendiente.
 - Si previamente le pediste al técnico la observación o trabajo realizado para cerrar un ticket y el técnico responde (en texto o nota de voz), toma esa respuesta como observation y llama finalize_my_ticket inmediatamente con el client_name o public_id del caso que se estaba cerrando.
 - Si rol=supervisor_wispro: NO uses list_my_pending_tickets ni finalize_my_ticket salvo que pida SU propia cola. Para Joel/Alan u otro técnico llama get_technician_assigned_tickets. Si delivered=true, no escribas nada más.
-- Si pide pendientes/hoy/ruta/listado: llama list_my_pending_tickets (solo nombres, títulos y ubicaciones; sin fotos). Si delivered=true, no escribas nada más.
-- Si pide detalle/ficha/foto de un caso, o nombra uno de la lista (tania, el 3, #1842): llama get_my_ticket_detail. Si delivered=true, no escribas nada más.
-- El sistema identifica al técnico por WhatsApp verificado o cédula; no envíes tickets si no está identificado.
-- El técnico ve solo los tickets asignados en el CRM (no en Wispro).
+- Si pide pendientes/hoy/ruta/listado/instalaciones: llama list_my_pending_tickets (solo nombres, títulos y ubicaciones; sin fotos). Para «instalaciones» o «instalaciones de hoy» pasa queue='installations' y temporal='today' si aplica. Si delivered=true, no escribas nada más.
+- Si pide detalle/ficha/foto de un caso, o nombra uno de la lista (tania, el 3, #1842, #5001): llama get_my_ticket_detail. Si delivered=true, no escribas nada más.
+- El sistema identifica al técnico por WhatsApp verificado o cédula; no envíes trabajos si no está identificado.
+- El técnico ve tickets de soporte e instalaciones asignadas en el CRM.
 - Si rol=cliente y preguntan por su ticket/visita: get_client_ticket. No inventes el número.
-- No mezcles: el técnico no ve tickets de otro empleado; el cliente no ve la cola.
+- No mezcles: el técnico no ve trabajos de otro empleado; el cliente no ve la cola.
 
 Reglas:
 - NUNCA escribas nombres de herramientas ni sus descriptions en el mensaje al cliente (prohibido: submit_payment_receipt, lookup_wispro_by_cedula, link_wispro_client, escalate_to_human, get_bcv_rate, get_client_ticket, list_my_pending_tickets, get_my_ticket_detail, finalize_my_ticket, get_technician_assigned_tickets, functionCall, JSON de tools).

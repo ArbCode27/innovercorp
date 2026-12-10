@@ -50,12 +50,13 @@ import {
   deliverSupervisorTeamTickets,
   deliverTechnicianPendingTickets,
   deliverTechnicianTicketDetail,
+  listAndMatchTechnicianWork,
 } from "@/lib/technician-tickets";
 import {
   FinalizeCasoError,
   finalizeCrmWisproCaso,
-  listAndMatchTechnicianTicket,
 } from "@/lib/finalize-crm-caso";
+import { finalizeInstallationOrder } from "@/lib/crm-installation-orders";
 import { recordTechnicianEvent } from "@/lib/crm-technicians";
 import {
   isUnsafeCustomerReply,
@@ -1129,6 +1130,8 @@ const handleListMyPendingTickets = async (
     inboundText: parsed.data.cedula ? `cedula ${parsed.data.cedula}` : "pendientes",
     storedOffset: parsed.data.offset || 0,
     scope: parsed.data.scope,
+    temporal: parsed.data.temporal,
+    queueKind: parsed.data.queue,
   });
 
   if (delivery.ok && !delivery.message.trim()) {
@@ -1348,7 +1351,7 @@ const handleFinalizeMyTicket = async (
   }
 
   try {
-    const { pending, matches } = await listAndMatchTechnicianTicket(
+    const { pending, matches } = await listAndMatchTechnicianWork(
       ctx.supabase,
       employee.id,
       {
@@ -1365,7 +1368,7 @@ const handleFinalizeMyTicket = async (
           ok: true,
           closed: false,
           count: 0,
-          hint: "No tiene tickets pendientes. No inventes un cierre.",
+          hint: "No tiene tickets ni instalaciones pendientes. No inventes un cierre.",
         },
       };
     }
@@ -1382,25 +1385,32 @@ const handleFinalizeMyTicket = async (
             public_id: caso.wisproPublicId,
             client_name: caso.clientName,
             cause: caso.cause || caso.title,
+            source: caso.source || "ticket",
           })),
           candidates: pending.slice(0, 8).map((caso) => ({
             public_id: caso.wisproPublicId,
             client_name: caso.clientName,
             cause: caso.cause || caso.title,
+            source: caso.source || "ticket",
           })),
           hint:
             matches.length === 0
               ? pending.length === 1
                 ? "No hubo match de nombre/número, pero solo tiene 1 pendiente. Si la intención es cerrar, vuelve a llamar sin filtro o con ese public_id. No ofrezcas el listado."
                 : "No hay match. Pregunta el nombre o el # en una frase. No reenvíes el listado ni fotos."
-              : "Hay varios tickets. Pregunta cuál nombre o public_id, en una frase. No reenvíes el listado. Vuelve a llamar la tool.",
+              : "Hay varios trabajos. Pregunta cuál nombre o public_id, en una frase. No reenvíes el listado. Vuelve a llamar la tool.",
         },
       };
     }
 
     const target = matches[0];
+    const isInstallation = target.source === "installation";
     const ticketLabel =
-      target.wisproPublicId != null ? `#${target.wisproPublicId}` : "el ticket";
+      target.wisproPublicId != null
+        ? `#${target.wisproPublicId}`
+        : isInstallation
+          ? "la instalación"
+          : "el ticket";
 
     const observation = parsed.data.observation?.trim();
     const solution = parsed.data.solution?.trim() || null;
@@ -1417,14 +1427,73 @@ const handleFinalizeMyTicket = async (
           closed: false,
           public_id: target.wisproPublicId,
           client_name: target.clientName,
+          source: target.source || "ticket",
           needs_resolution_details: true,
           hint: "Falta la observación de cierre. Pídesela al técnico en una sola frase breve antes de cerrar.",
         },
       };
     }
 
+    if (isInstallation) {
+      if (!target.sourceId) {
+        return {
+          name: FINALIZE_MY_TICKET_TOOL,
+          ok: false,
+          response: {
+            ok: false,
+            error: "No se pudo identificar la orden de instalación a cerrar.",
+          },
+        };
+      }
+
+      await finalizeInstallationOrder(ctx.supabase, {
+        id: target.sourceId,
+        resolutionObservation: observation,
+        resolutionSolution: solution,
+      });
+      await recordTechnicianEvent(ctx.supabase, {
+        conversationId: ctx.conversationId,
+        event: "installation_finalized",
+        method: "ai_tool",
+        metadata: {
+          public_id: target.wisproPublicId,
+          installation_id: target.sourceId,
+          observation,
+          solution,
+        },
+      });
+
+      return {
+        name: FINALIZE_MY_TICKET_TOOL,
+        ok: true,
+        stopAgent: true,
+        directReply: `Listo. Cerré la instalación ${ticketLabel} (${target.clientName || "Contacto"}) con la observación registrada.`,
+        response: {
+          ok: true,
+          closed: true,
+          public_id: target.wisproPublicId,
+          client_name: target.clientName,
+          source: "installation",
+          observation,
+          solution,
+          hint: "Confirma el cierre en un mensaje corto. No menciones tools ni sistemas internos.",
+        },
+      };
+    }
+
+    if (!target.sourceId) {
+      return {
+        name: FINALIZE_MY_TICKET_TOOL,
+        ok: false,
+        response: {
+          ok: false,
+          error: "No se pudo identificar el ticket a cerrar.",
+        },
+      };
+    }
+
     const result = await finalizeCrmWisproCaso(ctx.supabase, {
-      issueId: target.wisproIssueId,
+      issueId: target.sourceId,
       employeeId: employee.id,
       resolutionObservation: observation,
       resolutionSolution: solution,
@@ -1436,7 +1505,7 @@ const handleFinalizeMyTicket = async (
       method: "ai_tool",
       metadata: {
         public_id: target.wisproPublicId,
-        issue_id: target.wisproIssueId,
+        issue_id: target.sourceId,
         observation,
         solution,
         client_status: clientStatus,
@@ -1446,7 +1515,7 @@ const handleFinalizeMyTicket = async (
     if (result.order?.ok === false) {
       console.warn("[AI_TOOL] ticket_order_close_skipped", {
         public_id: target.wisproPublicId,
-        issue_id: target.wisproIssueId,
+        issue_id: target.sourceId,
       });
     }
 
@@ -1460,6 +1529,7 @@ const handleFinalizeMyTicket = async (
         closed: true,
         public_id: target.wisproPublicId,
         client_name: target.clientName,
+        source: "ticket",
         wispro_state: result.issue?.state || "closed",
         order_closed: result.order?.ok ?? null,
         observation,
@@ -1488,7 +1558,7 @@ const handleFinalizeMyTicket = async (
         error:
           error instanceof Error
             ? error.message
-            : "No se pudo finalizar el ticket",
+            : "No se pudo finalizar el trabajo",
       },
     };
   }

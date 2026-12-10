@@ -33,7 +33,24 @@ export type TechnicianIdentitySignals = {
 };
 
 const TICKET_REQUEST_RE =
-  /\b(pendiente(s)?|ticket(s)?|ruta|visita(s)?|casos?|cola|lote|asignad[oa]s?|listado|resuelt[oa]s?|cerrad[oa]s?)\b/i;
+  /\b(pendiente(s)?|ticket(s)?|ruta|visita(s)?|casos?|cola|lote|asignad[oa]s?|listado|resuelt[oa]s?|cerrad[oa]s?|instalaci[oó]n(?:es)?|instalar)\b/i;
+
+export type TechnicianQueueKind = "all" | "tickets" | "installations";
+
+export const parseTechnicianQueueKind = (
+  value: string | null | undefined,
+): TechnicianQueueKind => {
+  const text = String(value || "").toLowerCase();
+  const wantsInstallations =
+    /\b(instalaci[oó]n(?:es)?|instalar|orden(?:es)?\s+de\s+instalaci[oó]n)\b/i.test(
+      text,
+    );
+  const wantsTickets =
+    /\b(tickets?|soporte|fallas?|visitas?\s+t[eé]cnicas?)\b/i.test(text);
+  if (wantsInstallations && !wantsTickets) return "installations";
+  if (wantsTickets && !wantsInstallations) return "tickets";
+  return "all";
+};
 
 const TICKET_MONITOR_CAPTURE_RE =
   /\b(?:tickets?|casos?|pendientes?|cola|ruta|visitas?)\s+(?:(?:asignad[oa]s?|resuelt[oa]s?|cerrad[oa]s?|finalizad[oa]s?|terminad[oa]s?|completad[oa]s?|solucionad[oa]s?|atendid[oa]s?|pendientes?|abiert[oa]s?|todos)\s+)*(?:de|del|a|para)\s+(.+)$/i;
@@ -361,7 +378,7 @@ export const looksLikeBareTechnicianGreeting = (
 };
 
 export const formatTechnicianWelcome = (name: string | null | undefined) =>
-  `Hola ${technicianFirstName(name)}. Te identifiqué como técnico. ¿Quieres que te envíe tu listado de tickets pendientes?`;
+  `Hola ${technicianFirstName(name)}. Te identifiqué como técnico. ¿Quieres que te envíe tu listado de tickets e instalaciones pendientes?`;
 
 export const formatSupervisorWelcome = (name: string | null | undefined) =>
   `Hola ${technicianFirstName(name)}. Te identifiqué como supervisor. Puedes consultar los tickets del equipo diciendo «tickets», consultar un técnico por nombre («tickets de Joel») o pedir «mis tickets» para tus propias asignaciones.`;

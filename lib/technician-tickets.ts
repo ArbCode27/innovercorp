@@ -1,9 +1,13 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { orderKindLabels } from "@/app/crm/_lib/wispro-caso-schema";
 import {
+  listAllOpenTeamInstallations,
+  listInstallationOrdersForEmployee,
+  type CrmInstallationOrder,
+} from "./crm-installation-orders";
+import {
   listAllOpenTeamCasos,
   listCasosForEmployee,
-  listPendingCasosForEmployee,
   type TechnicianTicketScope,
 } from "./crm-wispro-casos";
 import { recordTechnicianEvent, updateTechnicianReportOffset } from "./crm-technicians";
@@ -17,15 +21,14 @@ import {
   looksLikeTechnicianNextPage,
   looksLikeTechnicianResend,
   parseTemporalDateFilter,
+  parseTechnicianQueueKind,
   parseTechnicianTicketDetailQuery,
   parseTechnicianTicketScope,
   technicianFirstName,
+  type TechnicianQueueKind,
   type TemporalDateFilter,
 } from "./technician-identity";
-import {
-  formatTechnicianNameMatchMessage,
-  technicianResolvedListHeading,
-} from "./technician-name-match";
+import { formatTechnicianNameMatchMessage } from "./technician-name-match";
 import {
   formatScheduleDateKey,
   formatSupervisorTeamTicketsReport,
@@ -98,38 +101,123 @@ const toTechnicianReport = (caso: CrmWisproCaso): TechnicianReportCaso => ({
   resolutionSolution: caso.resolutionSolution,
   clientStatus: caso.clientStatus,
   resolutionNotes: caso.resolutionNotes,
+  source: "ticket",
+  sourceId: caso.wisproIssueId,
 });
 
-const loadCasos = async (
+const toInstallationReport = (
+  order: CrmInstallationOrder,
+): TechnicianReportCaso => {
+  const facadeUrls = order.media
+    .map((item) => item.mediaUrl.trim())
+    .filter(Boolean);
+  return {
+    wisproPublicId: order.publicId,
+    kindLabel: "Instalación nueva",
+    clientName: order.contactName,
+    clientPhone: order.contactPhone,
+    cause: order.description || order.title,
+    title: order.title,
+    addressText: order.addressText,
+    mapsUrl: order.mapsUrl,
+    latitude: order.latitude,
+    longitude: order.longitude,
+    windowStart: order.windowStart,
+    windowEnd: order.windowEnd,
+    facadeMediaUrl: facadeUrls[0] || null,
+    facadeMediaUrls: facadeUrls,
+    status: order.status,
+    closedAt: order.closedAt,
+    priority: order.priority,
+    employeeName: order.employeeName,
+    resolutionObservation: order.resolutionObservation,
+    resolutionSolution: order.resolutionSolution,
+    clientStatus: null,
+    resolutionNotes: order.resolutionNotes,
+    source: "installation",
+    sourceId: order.id,
+  };
+};
+
+const sortReportsBySchedule = (reports: TechnicianReportCaso[]) =>
+  [...reports].sort((left, right) => {
+    const leftTime = left.windowStart
+      ? new Date(left.windowStart).getTime()
+      : Number.POSITIVE_INFINITY;
+    const rightTime = right.windowStart
+      ? new Date(right.windowStart).getTime()
+      : Number.POSITIVE_INFINITY;
+    if (leftTime !== rightTime) return leftTime - rightTime;
+    return (left.wisproPublicId || 0) - (right.wisproPublicId || 0);
+  });
+
+const filterReportsByTemporal = (
+  reports: TechnicianReportCaso[],
+  temporal: TemporalDateFilter,
+  scope: TechnicianTicketScope,
+) => {
+  if (temporal !== "today" && temporal !== "tomorrow") return reports;
+  const dayKey = getCaracasDateKey(temporal === "tomorrow" ? 1 : 0);
+  return reports.filter((item) => {
+    const dateToCheck =
+      scope === "done" ? item.closedAt || item.windowStart : item.windowStart;
+    return formatScheduleDateKey(dateToCheck) === dayKey;
+  });
+};
+
+const loadTechnicianWorkQueue = async (
   supabase: SupabaseClient,
   employeeId: string,
   options?: {
     scope?: TechnicianTicketScope;
     limit?: number;
     phoneLast10?: string | null;
+    queueKind?: TechnicianQueueKind;
   },
 ): Promise<
-  { casos: CrmWisproCaso[]; message?: undefined } | { casos: null; message: string }
+  | { reports: TechnicianReportCaso[]; message?: undefined }
+  | { reports: null; message: string }
 > => {
+  const scope = options?.scope || "pending";
+  const queueKind = options?.queueKind || "all";
+  const includeTickets = queueKind === "all" || queueKind === "tickets";
+  const includeInstallations =
+    queueKind === "all" || queueKind === "installations";
+
   try {
-    return { casos: await listCasosForEmployee(supabase, employeeId, options) };
+    const [tickets, installations] = await Promise.all([
+      includeTickets
+        ? listCasosForEmployee(supabase, employeeId, {
+            scope,
+            limit: options?.limit,
+            phoneLast10: options?.phoneLast10,
+          })
+        : Promise.resolve([] as CrmWisproCaso[]),
+      includeInstallations
+        ? listInstallationOrdersForEmployee(supabase, employeeId, {
+            scope,
+            limit: options?.limit,
+            phoneLast10: options?.phoneLast10,
+          })
+        : Promise.resolve([] as CrmInstallationOrder[]),
+    ]);
+
+    return {
+      reports: sortReportsBySchedule([
+        ...tickets.map(toTechnicianReport),
+        ...installations.map(toInstallationReport),
+      ]),
+    };
   } catch (error) {
     return {
-      casos: null,
+      reports: null,
       message:
         error instanceof Error
           ? error.message
-          : "No se pudieron leer los tickets del técnico",
+          : "No se pudieron leer los trabajos del técnico",
     };
   }
 };
-
-const loadPendingCasos = async (
-  supabase: SupabaseClient,
-  employeeId: string,
-): Promise<
-  { casos: CrmWisproCaso[]; message?: undefined } | { casos: null; message: string }
-> => loadCasos(supabase, employeeId, { scope: "pending" });
 
 const sendTechnicianTicketCard = async (input: {
   supabase: SupabaseClient;
@@ -142,6 +230,7 @@ const sendTechnicianTicketCard = async (input: {
     engine: "ai",
     action: "technician_report",
     ticket: input.report.wisproPublicId,
+    source: input.report.source || "ticket",
   };
 
   await sendWhatsAppText({
@@ -152,20 +241,57 @@ const sendTechnicianTicketCard = async (input: {
     metadata,
   });
 
-  if (!plan.facadeUrl) return;
+  const facadeUrls = plan.facadeUrls?.length
+    ? plan.facadeUrls
+    : plan.facadeUrl
+      ? [plan.facadeUrl]
+      : [];
 
-  try {
-    await sendWhatsAppImageFromUrl({
-      to: input.to,
-      imageUrl: plan.facadeUrl,
-      caption: plan.facadeCaption,
-      supabase: input.supabase,
-      conversationId: input.conversationId,
-      metadata: { ...metadata, action: "technician_report_facade" },
-    });
-  } catch (error) {
-    console.warn("[TECHNICIAN_TICKETS] facade_image_skipped", error);
+  for (const [index, imageUrl] of facadeUrls.slice(0, 4).entries()) {
+    try {
+      await sendWhatsAppImageFromUrl({
+        to: input.to,
+        imageUrl,
+        caption:
+          facadeUrls.length > 1
+            ? `${plan.facadeCaption} (${index + 1}/${Math.min(facadeUrls.length, 4)})`
+            : plan.facadeCaption,
+        supabase: input.supabase,
+        conversationId: input.conversationId,
+        metadata: { ...metadata, action: "technician_report_facade" },
+      });
+    } catch (error) {
+      console.warn("[TECHNICIAN_TICKETS] facade_image_skipped", error);
+    }
   }
+};
+
+export const listPendingTechnicianWork = async (
+  supabase: SupabaseClient,
+  employeeId: string,
+) => {
+  const loaded = await loadTechnicianWorkQueue(supabase, employeeId, {
+    scope: "pending",
+  });
+  if (!loaded.reports) {
+    throw new Error(loaded.message || "No se pudieron leer los trabajos pendientes");
+  }
+  return loaded.reports;
+};
+
+export const listAndMatchTechnicianWork = async (
+  supabase: SupabaseClient,
+  employeeId: string,
+  input: { publicId?: number | null; clientName?: string | null },
+) => {
+  const pending = await listPendingTechnicianWork(supabase, employeeId);
+  return {
+    pending,
+    matches: matchTechnicianTicketDetail(pending, {
+      publicId: input.publicId,
+      clientName: input.clientName,
+    }),
+  };
 };
 
 export const deliverTechnicianPendingTickets = async (input: {
@@ -178,18 +304,27 @@ export const deliverTechnicianPendingTickets = async (input: {
   storedOffset?: number;
   justVerified?: boolean;
   scope?: TechnicianTicketScope;
+  temporal?: TemporalDateFilter;
+  queueKind?: TechnicianQueueKind;
 }): Promise<TechnicianTicketDelivery> => {
   const scope = input.scope || parseTechnicianTicketScope(input.inboundText);
+  const temporal =
+    input.temporal || parseTemporalDateFilter(input.inboundText);
+  const queueKind =
+    input.queueKind || parseTechnicianQueueKind(input.inboundText);
   const phone10 = phoneLast10(input.employee.phone);
-  const loaded = await loadCasos(input.supabase, input.employee.id, {
+  const loaded = await loadTechnicianWorkQueue(input.supabase, input.employee.id, {
     scope,
     phoneLast10: phone10,
+    queueKind,
   });
-  if (!loaded.casos) {
-    return emptyDelivery({ message: loaded.message || "No se pudieron leer los tickets" });
+  if (!loaded.reports) {
+    return emptyDelivery({
+      message: loaded.message || "No se pudieron leer los trabajos",
+    });
   }
 
-  const all = loaded.casos;
+  const all = filterReportsByTemporal(loaded.reports, temporal, scope);
   const storedOffset = Math.max(0, input.storedOffset || 0);
   const offset = looksLikeTechnicianNextPage(input.inboundText)
     ? storedOffset >= all.length
@@ -198,17 +333,26 @@ export const deliverTechnicianPendingTickets = async (input: {
     : 0;
   const page = all.slice(offset, offset + PAGE_SIZE);
   const firstName = technicianFirstName(input.employee.name);
+  const workLabel =
+    queueKind === "installations"
+      ? "instalaciones"
+      : queueKind === "tickets"
+        ? "tickets"
+        : "trabajos";
 
   if (!page.length) {
     await updateTechnicianReportOffset(input.supabase, input.conversationId, 0);
+    const todayKey = getCaracasDateKey(0);
     const emptyMsg =
       offset > 0
-        ? "No hay más tickets en este lote."
+        ? `No hay más ${workLabel} en este lote.`
         : input.employee.isSupervisor
-          ? `Hola ${firstName}, no tienes tickets pendientes asignados a tu nombre. Escribe «tickets» para ver el listado del equipo o «tickets de [Nombre]» para consultar a un técnico.`
+          ? `Hola ${firstName}, no tienes ${workLabel} pendientes asignados a tu nombre. Escribe «tickets» para ver el listado del equipo o «tickets de [Nombre]» para consultar a un técnico.`
           : scope === "done"
-            ? `Hola ${firstName}, no tienes tickets resueltos en los últimos 7 días. Puedes consultar tus tickets pendientes.`
-            : `Hola ${firstName}, no tienes tickets pendientes asignados.`;
+            ? `Hola ${firstName}, no tienes ${workLabel} resueltos en los últimos 7 días. Puedes consultar tus pendientes.`
+            : temporal === "today"
+              ? `Hola ${firstName}, no tienes ${workLabel} agendados para hoy (${todayKey}).`
+              : `Hola ${firstName}, no tienes ${workLabel} pendientes asignados.`;
     return emptyDelivery({
       ok: true,
       message: emptyMsg,
@@ -216,15 +360,31 @@ export const deliverTechnicianPendingTickets = async (input: {
   }
 
   const remaining = Math.max(0, all.length - offset - page.length);
-  const reports = page.map(toTechnicianReport);
+  const reports = page;
+  const heading =
+    temporal === "today"
+      ? queueKind === "installations"
+        ? `Tienes ${all.length} instalación${all.length === 1 ? "" : "es"} para hoy:`
+        : `Tienes ${all.length} ${workLabel} para hoy:`
+      : undefined;
 
   try {
     await sendWhatsAppText({
       to: input.to,
-      body: formatTechnicianList(reports, { startIndex: offset, remaining, scope }),
+      body: formatTechnicianList(reports, {
+        startIndex: offset,
+        remaining,
+        scope,
+        heading,
+      }),
       supabase: input.supabase,
       conversationId: input.conversationId,
-      metadata: { engine: "ai", action: "technician_report_index" },
+      metadata: {
+        engine: "ai",
+        action: "technician_report_index",
+        queueKind,
+        temporal,
+      },
     });
   } catch (error) {
     return emptyDelivery({
@@ -255,6 +415,8 @@ export const deliverTechnicianPendingTickets = async (input: {
       count: all.length,
       mode: "list",
       scope,
+      temporal,
+      queueKind,
     },
   });
 
@@ -283,12 +445,18 @@ export const deliverTechnicianTicketDetail = async (input: {
   clientName?: string | null;
   listIndex?: number | null;
 }): Promise<TechnicianTicketDelivery> => {
-  const loaded = await loadPendingCasos(input.supabase, input.employee.id);
-  if (!loaded.casos) {
-    return emptyDelivery({ message: loaded.message || "No se pudieron leer los tickets pendientes" });
+  const queueKind = parseTechnicianQueueKind(input.inboundText);
+  const loaded = await loadTechnicianWorkQueue(input.supabase, input.employee.id, {
+    scope: "pending",
+    queueKind,
+  });
+  if (!loaded.reports) {
+    return emptyDelivery({
+      message: loaded.message || "No se pudieron leer los trabajos pendientes",
+    });
   }
 
-  const all = loaded.casos;
+  const all = loaded.reports;
   const parsed = parseTechnicianTicketDetailQuery(input.inboundText);
   const query = {
     publicId: input.publicId ?? parsed.publicId,
@@ -304,7 +472,7 @@ export const deliverTechnicianTicketDetail = async (input: {
   if (!all.length) {
     return emptyDelivery({
       ok: true,
-      message: "No tienes tickets pendientes asignados.",
+      message: "No tienes tickets ni instalaciones pendientes asignadas.",
     });
   }
 
@@ -326,7 +494,7 @@ export const deliverTechnicianTicketDetail = async (input: {
     return {
       ok: true,
       identified: true,
-      message: formatTechnicianList(matches.map(toTechnicianReport), {
+      message: formatTechnicianList(matches, {
         heading: "Hay varios casos con ese dato:",
       }),
       count: all.length,
@@ -342,14 +510,14 @@ export const deliverTechnicianTicketDetail = async (input: {
       supabase: input.supabase,
       conversationId: input.conversationId,
       to: input.to,
-      report: toTechnicianReport(target),
+      report: target,
     });
   } catch (error) {
     return emptyDelivery({
       message:
         error instanceof Error
           ? error.message
-          : "No se pudo enviar la ficha del ticket",
+          : "No se pudo enviar la ficha del trabajo",
       count: all.length,
       remaining: all.length,
     });
@@ -363,6 +531,8 @@ export const deliverTechnicianTicketDetail = async (input: {
     metadata: {
       public_id: target.wisproPublicId,
       client_name: target.clientName,
+      source: target.source || "ticket",
+      source_id: target.sourceId,
     },
   });
 
@@ -476,35 +646,31 @@ export const deliverMonitoredTechnicianTickets = async (input: {
   }
 
   const target = resolved.employee;
-  const loaded = await loadCasos(input.supabase, target.id, {
+  const queueKind = parseTechnicianQueueKind(input.inboundText);
+  const loaded = await loadTechnicianWorkQueue(input.supabase, target.id, {
     scope,
     limit: scope === "done" ? 50 : 25,
+    queueKind,
   });
-  if (!loaded.casos) {
+  if (!loaded.reports) {
     return emptyMonitoredQueue({
-      message: loaded.message || "No se pudieron leer los tickets del técnico",
+      message: loaded.message || "No se pudieron leer los trabajos del técnico",
       technicianName: target.name,
       technicianId: target.id,
     });
   }
 
   let dateTitle: string | undefined;
-  let filteredCasos = loaded.casos;
+  let filteredCasos = loaded.reports;
 
   if (temporal === "today") {
     const todayKey = getCaracasDateKey(0);
     dateTitle = `de Hoy (${todayKey})`;
-    filteredCasos = loaded.casos.filter((c) => {
-      const dateToCheck = scope === "done" ? (c.closedAt || c.windowStart) : c.windowStart;
-      return formatScheduleDateKey(dateToCheck) === todayKey;
-    });
+    filteredCasos = filterReportsByTemporal(loaded.reports, "today", scope);
   } else if (temporal === "tomorrow") {
     const tomorrowKey = getCaracasDateKey(1);
     dateTitle = `de Mañana (${tomorrowKey})`;
-    filteredCasos = loaded.casos.filter((c) => {
-      const dateToCheck = scope === "done" ? (c.closedAt || c.windowStart) : c.windowStart;
-      return formatScheduleDateKey(dateToCheck) === tomorrowKey;
-    });
+    filteredCasos = filterReportsByTemporal(loaded.reports, "tomorrow", scope);
   }
 
   const tickets = filteredCasos.map((caso) => ({
@@ -512,7 +678,7 @@ export const deliverMonitoredTechnicianTickets = async (input: {
     client_name: caso.clientName,
     cause: caso.cause || caso.title,
     address: caso.addressText,
-    status: caso.status,
+    status: caso.status || "open",
   }));
   const firstName = target.name.trim() || "el técnico";
 
@@ -521,26 +687,26 @@ export const deliverMonitoredTechnicianTickets = async (input: {
     if (scope === "done") {
       if (temporal === "today") {
         const todayKey = getCaracasDateKey(0);
-        emptyMsg = `${firstName} no tiene tickets resueltos el día de hoy (${todayKey}). Puedes consultar sus tickets pendientes.`;
+        emptyMsg = `${firstName} no tiene trabajos resueltos el día de hoy (${todayKey}). Puedes consultar sus pendientes.`;
       } else if (temporal === "tomorrow") {
         const tomorrowKey = getCaracasDateKey(1);
-        emptyMsg = `${firstName} no tiene tickets resueltos para mañana (${tomorrowKey}).`;
+        emptyMsg = `${firstName} no tiene trabajos resueltos para mañana (${tomorrowKey}).`;
       } else {
-        emptyMsg = `${firstName} no tiene tickets resueltos en los últimos 7 días. Puedes consultar sus tickets pendientes.`;
+        emptyMsg = `${firstName} no tiene trabajos resueltos en los últimos 7 días. Puedes consultar sus pendientes.`;
       }
     } else if (scope === "all") {
-      emptyMsg = `${firstName} no tiene tickets registrados.`;
+      emptyMsg = `${firstName} no tiene trabajos registrados.`;
     } else {
       if (temporal === "today") {
         const todayKey = getCaracasDateKey(0);
-        emptyMsg = loaded.casos.length > 0
-          ? `${firstName} no tiene tickets agendados para hoy (${todayKey}). Tiene ${loaded.casos.length} tickets pendientes en otras fechas o por definir.`
-          : `${firstName} no tiene tickets agendados para hoy (${todayKey}).`;
+        emptyMsg = loaded.reports.length > 0
+          ? `${firstName} no tiene trabajos agendados para hoy (${todayKey}). Tiene ${loaded.reports.length} pendientes en otras fechas o por definir.`
+          : `${firstName} no tiene trabajos agendados para hoy (${todayKey}).`;
       } else if (temporal === "tomorrow") {
         const tomorrowKey = getCaracasDateKey(1);
-        emptyMsg = `${firstName} no tiene tickets agendados para mañana (${tomorrowKey}).`;
+        emptyMsg = `${firstName} no tiene trabajos agendados para mañana (${tomorrowKey}).`;
       } else {
-        emptyMsg = `${firstName} no tiene tickets pendientes asignados.`;
+        emptyMsg = `${firstName} no tiene tickets ni instalaciones pendientes asignadas.`;
       }
     }
     return {
@@ -563,12 +729,12 @@ export const deliverMonitoredTechnicianTickets = async (input: {
   }
 
   const reports = filteredCasos.map((c) => ({
-    ...toTechnicianReport(c),
+    ...c,
     employeeName: c.employeeName || target.name,
   }));
   const body = formatSupervisorTeamTicketsReport(reports, {
     dateTitle,
-    totalUnfilteredCount: loaded.casos.length,
+    totalUnfilteredCount: loaded.reports.length,
     temporalFilter: temporal,
     scope,
     technicianName: target.name,
@@ -651,44 +817,53 @@ export const deliverSupervisorTeamTickets = async (input: {
   const temporal: TemporalDateFilter =
     input.temporal || parseTemporalDateFilter(input.inboundText);
 
-  let allCasos: CrmWisproCaso[];
+  const queueKind = parseTechnicianQueueKind(input.inboundText);
+  let allReports: TechnicianReportCaso[];
   try {
-    allCasos = await listAllOpenTeamCasos(input.supabase, {
-      scope,
-      limit: scope === "done" ? 150 : 100,
-    });
+    const [teamTickets, teamInstallations] = await Promise.all([
+      queueKind === "installations"
+        ? Promise.resolve([] as CrmWisproCaso[])
+        : listAllOpenTeamCasos(input.supabase, {
+            scope,
+            limit: scope === "done" ? 150 : 100,
+          }),
+      queueKind === "tickets"
+        ? Promise.resolve([] as CrmInstallationOrder[])
+        : listAllOpenTeamInstallations(input.supabase, {
+            scope,
+            limit: scope === "done" ? 150 : 100,
+          }),
+    ]);
+    allReports = sortReportsBySchedule([
+      ...teamTickets.map(toTechnicianReport),
+      ...teamInstallations.map(toInstallationReport),
+    ]);
   } catch (error) {
     return emptyDelivery({
       message:
         error instanceof Error
           ? error.message
-          : "No se pudieron consultar los tickets del equipo",
+          : "No se pudieron consultar los trabajos del equipo",
     });
   }
 
   let dateTitle: string | undefined;
-  let filteredCasos = allCasos;
+  let filteredCasos = allReports;
 
   if (temporal === "today") {
     const todayKey = getCaracasDateKey(0);
     dateTitle = `de Hoy (${todayKey})`;
-    filteredCasos = allCasos.filter((c) => {
-      const dateToCheck = scope === "done" ? (c.closedAt || c.windowStart) : c.windowStart;
-      return formatScheduleDateKey(dateToCheck) === todayKey;
-    });
+    filteredCasos = filterReportsByTemporal(allReports, "today", scope);
   } else if (temporal === "tomorrow") {
     const tomorrowKey = getCaracasDateKey(1);
     dateTitle = `de Mañana (${tomorrowKey})`;
-    filteredCasos = allCasos.filter((c) => {
-      const dateToCheck = scope === "done" ? (c.closedAt || c.windowStart) : c.windowStart;
-      return formatScheduleDateKey(dateToCheck) === tomorrowKey;
-    });
+    filteredCasos = filterReportsByTemporal(allReports, "tomorrow", scope);
   }
 
-  const reports = filteredCasos.map(toTechnicianReport);
+  const reports = filteredCasos;
   const messageBody = formatSupervisorTeamTicketsReport(reports, {
     dateTitle,
-    totalUnfilteredCount: allCasos.length,
+    totalUnfilteredCount: allReports.length,
     temporalFilter: temporal,
     scope,
   });
@@ -723,7 +898,7 @@ export const deliverSupervisorTeamTickets = async (input: {
     method: "team_list",
     metadata: {
       delivered: filteredCasos.length,
-      totalUnfiltered: allCasos.length,
+      totalUnfiltered: allReports.length,
       temporal,
       scope,
     },

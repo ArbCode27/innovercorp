@@ -26,7 +26,7 @@ import type { AiContent, AiContentPart } from "./ai-client";
 import type { MatchedWisproEmployee } from "@/lib/match-wispro-employee";
 import { applySupervisorPhoneOverride, enrichEmployeeSupervisorRole, matchWisproEmployee } from "@/lib/match-wispro-employee";
 import { resolveTechnicianSession } from "@/lib/crm-technicians";
-import { listOpenCasosForConversation, listPendingCasosForEmployee } from "@/lib/crm-wispro-casos";
+import { listOpenCasosForConversation } from "@/lib/crm-wispro-casos";
 import { documentLast4 } from "@/lib/technician-crypto";
 import {
   formatSupervisorWelcome,
@@ -50,6 +50,7 @@ import {
   deliverSupervisorTeamTickets,
   deliverTechnicianPendingTickets,
   deliverTechnicianTicketDetail,
+  listPendingTechnicianWork,
   SUPERVISOR_TOOL_NAMES,
   TECHNICIAN_TOOL_NAMES,
 } from "@/lib/technician-tickets";
@@ -199,7 +200,7 @@ const buildIdentityBlock = async (input: {
     ? input.employee.isSupervisor
       ? "- puede_consultar_colas_de_tecnicos: sí (usa get_technician_assigned_tickets con el nombre)"
       : [
-          `- tickets_pendientes: ${input.pendingCount ?? 0} (solo asignados a este empleado)`,
+          `- trabajos_pendientes: ${input.pendingCount ?? 0} (tickets e instalaciones asignados a este empleado)`,
           queue ? `- cola:\n${queue}` : "- cola: ninguna",
         ].join("\n")
     : null;
@@ -855,7 +856,7 @@ export const runAiAgent = async (input: {
 
   try {
     if (employee && !employee.isSupervisor) {
-      const pending = await listPendingCasosForEmployee(
+      const pending = await listPendingTechnicianWork(
         input.supabase,
         employee.id,
       );
@@ -863,7 +864,10 @@ export const runAiAgent = async (input: {
       pendingQueue = pending.slice(0, 8).map((caso) => ({
         publicId: caso.wisproPublicId,
         clientName: caso.clientName,
-        cause: caso.cause || caso.title,
+        cause:
+          caso.source === "installation"
+            ? `Instalación: ${caso.cause || caso.title || "sin detalle"}`
+            : caso.cause || caso.title,
       }));
     } else if (!employee) {
       const open = await listOpenCasosForConversation(input.supabase, {

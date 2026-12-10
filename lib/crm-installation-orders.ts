@@ -472,6 +472,141 @@ export const listInstallationOrders = async (
   });
 };
 
+export type TechnicianInstallationScope = "pending" | "done" | "all";
+
+export const listInstallationOrdersForEmployee = async (
+  supabase: SupabaseClient,
+  employeeId: string,
+  options?: {
+    scope?: TechnicianInstallationScope;
+    limit?: number;
+    phoneLast10?: string | null;
+  },
+): Promise<CrmInstallationOrder[]> => {
+  const scope = options?.scope || "pending";
+  const limit = Math.min(
+    100,
+    Math.max(1, options?.limit ?? (scope === "done" ? 15 : 20)),
+  );
+
+  let statuses: InstallationOrderStatus[];
+  if (scope === "done") {
+    statuses = ["done"];
+  } else if (scope === "all") {
+    statuses = ["open", "scheduled", "done"];
+  } else {
+    statuses = OPEN_STATUSES;
+  }
+
+  let query = supabase
+    .from("crm_installation_orders")
+    .select("*")
+    .in("status", statuses);
+
+  if (employeeId.startsWith("supervisor-phone:")) {
+    const digits = employeeId.replace("supervisor-phone:", "").trim();
+    query = query.eq("employee_phone_last10", digits);
+  } else if (options?.phoneLast10) {
+    query = query.or(
+      `employee_id.eq.${employeeId},employee_phone_last10.eq.${options.phoneLast10}`,
+    );
+  } else {
+    query = query.eq("employee_id", employeeId);
+  }
+
+  if (scope === "done") {
+    const since = new Date(
+      Date.now() - 7 * 24 * 60 * 60 * 1000,
+    ).toISOString();
+    query = query
+      .gte("closed_at", since)
+      .order("closed_at", { ascending: false, nullsFirst: false });
+  } else {
+    query = query.order("window_start", {
+      ascending: true,
+      nullsFirst: false,
+    });
+  }
+
+  const { data, error } = await query.limit(limit);
+  if (error) {
+    throw new Error(
+      error.message || "No se pudieron leer las instalaciones del técnico",
+    );
+  }
+
+  const rows = data || [];
+  const mediaByOrder = await loadMediaForOrders(
+    supabase,
+    rows.map((row) => String((row as Record<string, unknown>).id)),
+  );
+
+  return rows.map((row) => {
+    const record = row as Record<string, unknown>;
+    const id = String(record.id);
+    return fromRow(record, mediaByOrder.get(id) || []);
+  });
+};
+
+export const listAllOpenTeamInstallations = async (
+  supabase: SupabaseClient,
+  options?: {
+    scope?: TechnicianInstallationScope;
+    limit?: number;
+  },
+): Promise<CrmInstallationOrder[]> => {
+  const scope = options?.scope || "pending";
+  const limit = Math.min(200, Math.max(1, options?.limit ?? 100));
+
+  let statuses: InstallationOrderStatus[];
+  if (scope === "done") {
+    statuses = ["done"];
+  } else if (scope === "all") {
+    statuses = ["open", "scheduled", "done"];
+  } else {
+    statuses = OPEN_STATUSES;
+  }
+
+  let query = supabase
+    .from("crm_installation_orders")
+    .select("*")
+    .in("status", statuses)
+    .not("employee_id", "is", null);
+
+  if (scope === "done") {
+    const since = new Date(
+      Date.now() - 7 * 24 * 60 * 60 * 1000,
+    ).toISOString();
+    query = query
+      .gte("closed_at", since)
+      .order("closed_at", { ascending: false, nullsFirst: false });
+  } else {
+    query = query.order("window_start", {
+      ascending: true,
+      nullsFirst: false,
+    });
+  }
+
+  const { data, error } = await query.limit(limit);
+  if (error) {
+    throw new Error(
+      error.message || "No se pudieron leer las instalaciones del equipo",
+    );
+  }
+
+  const rows = data || [];
+  const mediaByOrder = await loadMediaForOrders(
+    supabase,
+    rows.map((row) => String((row as Record<string, unknown>).id)),
+  );
+
+  return rows.map((row) => {
+    const record = row as Record<string, unknown>;
+    const id = String(record.id);
+    return fromRow(record, mediaByOrder.get(id) || []);
+  });
+};
+
 export const finalizeInstallationOrder = async (
   supabase: SupabaseClient,
   input: {

@@ -1,4 +1,7 @@
-import type { CrmWisproCaso } from "./wispro-types";
+export type MatchableTechnicianWork = {
+  wisproPublicId: number | null;
+  clientName: string | null;
+};
 
 const NAME_STOPWORDS = new Set([
   "el",
@@ -45,22 +48,22 @@ export type TechnicianTicketMatchInput = {
   listIndex?: number | null;
 };
 
-const filterCasosByClientName = (
-  casos: CrmWisproCaso[],
+const filterByClientName = <T extends MatchableTechnicianWork>(
+  items: T[],
   clientName: string | null | undefined,
 ) => {
   const name = normalizeName(clientName);
   if (name.length < 3) return [];
   const tokens = nameTokens(name);
   if (!tokens.length) return [];
-  return casos.filter((caso) => {
-    const client = normalizeName(caso.clientName);
+  return items.filter((item) => {
+    const client = normalizeName(item.clientName);
     return tokens.some((token) => client.includes(token));
   });
 };
 
-export const matchPendingCasosForTechnician = (
-  casos: CrmWisproCaso[],
+export const matchPendingCasosForTechnician = <T extends MatchableTechnicianWork>(
+  casos: T[],
   input: TechnicianTicketMatchInput,
 ) => {
   if (input.publicId != null) {
@@ -68,15 +71,15 @@ export const matchPendingCasosForTechnician = (
   }
   const name = normalizeName(input.clientName);
   if (name.length < 3) return casos;
-  const named = filterCasosByClientName(casos, input.clientName);
+  const named = filterByClientName(casos, input.clientName);
   if (named.length) return named;
   if (casos.length === 1) return casos;
   return [];
 };
 
 /** Strict match for sending one ficha. Never dumps the whole queue. */
-export const matchTechnicianTicketDetail = (
-  casos: CrmWisproCaso[],
+export const matchTechnicianTicketDetail = <T extends MatchableTechnicianWork>(
+  casos: T[],
   input: TechnicianTicketMatchInput,
 ) => {
   if (input.publicId != null) {
@@ -89,7 +92,7 @@ export const matchTechnicianTicketDetail = (
     }
     return [casos[index - 1]];
   }
-  const named = filterCasosByClientName(casos, input.clientName);
+  const named = filterByClientName(casos, input.clientName);
   if (named.length) return named;
   if (!normalizeName(input.clientName) && casos.length === 1) return casos;
   return [];

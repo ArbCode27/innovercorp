@@ -3,6 +3,8 @@ import { getCaracasDateKey } from "./technician-identity";
 
 export const TECHNICIAN_CAPTION_MAX = 1024;
 
+export type TechnicianWorkSource = "ticket" | "installation";
+
 export type TechnicianReportCaso = {
   wisproPublicId: number | null;
   kindLabel?: string | null;
@@ -17,6 +19,7 @@ export type TechnicianReportCaso = {
   windowStart: string | null;
   windowEnd: string | null;
   facadeMediaUrl: string | null;
+  facadeMediaUrls?: string[];
   status?: string | null;
   closedAt?: string | null;
   priority?: string | null;
@@ -25,6 +28,8 @@ export type TechnicianReportCaso = {
   resolutionSolution?: string | null;
   clientStatus?: string | null;
   resolutionNotes?: string | null;
+  source?: TechnicianWorkSource;
+  sourceId?: string | null;
 };
 
 export const formatWindow = (start: string | null, end: string | null) => {
@@ -50,9 +55,16 @@ export const formatWindow = (start: string | null, end: string | null) => {
 export const FACADE_IMAGE_CAPTION = "Fachada del cliente";
 
 export const formatTechnicianCaption = (caso: TechnicianReportCaso) => {
+  const isInstallation = caso.source === "installation";
   const ticket =
-    caso.wisproPublicId != null ? `#${caso.wisproPublicId}` : "Ticket";
-  const kind = caso.kindLabel?.trim() || "Visita técnica";
+    caso.wisproPublicId != null
+      ? `#${caso.wisproPublicId}`
+      : isInstallation
+        ? "Instalación"
+        : "Ticket";
+  const kind =
+    caso.kindLabel?.trim() ||
+    (isInstallation ? "Instalación nueva" : "Visita técnica");
   const maps =
     resolveMapsUrl({
       mapsUrl: caso.mapsUrl,
@@ -61,10 +73,10 @@ export const formatTechnicianCaption = (caso: TechnicianReportCaso) => {
     }) || "no disponible";
 
   const lines = [
-    `Ticket ${ticket} · ${kind}`,
+    `${isInstallation ? "Instalación" : "Ticket"} ${ticket} · ${kind}`,
     `Nombre: ${caso.clientName?.trim() || "N/D"}`,
     `Tel: ${caso.clientPhone?.trim() || "N/D"}`,
-    `Causa: ${(caso.cause || caso.title || "N/D").trim()}`,
+    `${isInstallation ? "Detalle" : "Causa"}: ${(caso.cause || caso.title || "N/D").trim()}`,
     caso.addressText?.trim() ? `Dirección: ${caso.addressText.trim()}` : null,
     `Maps: ${maps}`,
   ];
@@ -78,11 +90,25 @@ export const formatTechnicianCaption = (caso: TechnicianReportCaso) => {
     : caption.slice(0, TECHNICIAN_CAPTION_MAX - 1);
 };
 
-export const buildTechnicianTicketCardPlan = (caso: TechnicianReportCaso) => ({
-  text: formatTechnicianCaption(caso),
-  facadeUrl: caso.facadeMediaUrl?.trim() || null,
-  facadeCaption: FACADE_IMAGE_CAPTION,
-});
+export const buildTechnicianTicketCardPlan = (caso: TechnicianReportCaso) => {
+  const urls = [
+    ...(caso.facadeMediaUrls || []),
+    caso.facadeMediaUrl || "",
+  ]
+    .map((url) => url.trim())
+    .filter(Boolean);
+  const uniqueUrls = [...new Set(urls)];
+
+  return {
+    text: formatTechnicianCaption(caso),
+    facadeUrl: uniqueUrls[0] || null,
+    facadeUrls: uniqueUrls,
+    facadeCaption:
+      caso.source === "installation"
+        ? "Fachada de la instalación"
+        : FACADE_IMAGE_CAPTION,
+  };
+};
 
 export type FormatTechnicianListOptions = {
   startIndex?: number;
@@ -142,9 +168,18 @@ const formatSingleCasoBlock = (
   indexNumber: number,
 ) => {
   const name = caso.clientName?.trim() || "Cliente";
+  const publicLabel =
+    caso.wisproPublicId != null ? `#${caso.wisproPublicId} · ` : "";
+  const kindPrefix =
+    caso.source === "installation"
+      ? "Instalación"
+      : caso.kindLabel?.trim() || null;
+  const titleLine = kindPrefix
+    ? `${publicLabel}${kindPrefix}: ${ticketTitle(caso)}`
+    : `${publicLabel}${ticketTitle(caso)}`;
   const lines = [
     `${indexNumber}. ${name}`,
-    `   ${ticketTitle(caso)}`,
+    `   ${titleLine}`,
     `   Ubicación: ${ticketLocation(caso)}`,
   ];
   if (caso.status === "done" && caso.closedAt) {
