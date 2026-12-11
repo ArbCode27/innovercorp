@@ -109,6 +109,7 @@ const digitsOnly = (value: unknown) => String(value || "").replace(/\D/g, "") ||
 
 export type LinkedClientIdentity = {
   linked: boolean;
+  /** Kept for payment/AI callers; always from clients.wispro_id (often null after purge). */
   wisproId: string | null;
   cedula: string | null;
   name: string | null;
@@ -141,17 +142,20 @@ const readLinkedSnapshot = (envoicing: string | null | undefined) => {
 export const resolveLinkedClientIdentity = (
   client: {
     wispro_id?: string | null;
+    sae_abonado_id?: string | null;
     name?: string | null;
     envoicing?: string | null;
     cedula?: string | null;
   } | null | undefined,
 ): LinkedClientIdentity => {
   const wisproId = String(client?.wispro_id || "").trim() || null;
+  const saeAbonadoId = String(client?.sae_abonado_id || "").trim() || null;
   const snapshot = readLinkedSnapshot(client?.envoicing);
-  const cedula = snapshot.cedula || digitsOnly(client?.cedula);
-  const name = snapshot.name || client?.name?.trim() || null;
+  // Prefer column cedula / SAE identity over legacy envoicing snapshot.
+  const cedula = digitsOnly(client?.cedula) || snapshot.cedula;
+  const name = client?.name?.trim() || snapshot.name || null;
   return {
-    linked: Boolean(name || cedula),
+    linked: Boolean(saeAbonadoId || cedula || name),
     wisproId,
     cedula,
     name,

@@ -32,7 +32,7 @@ import { CRM_SURFACES } from "../../_lib/crm-theme";
 import { getManualPaymentBlockReason } from "../../_lib/client-profile-utils";
 import { clientBillingOrigin } from "../../_lib/client-origin";
 import type { CrmWisproCaso } from "@/lib/crm-wispro-casos";
-import type { Agent, Client, Conversation, Label, Message, QuickReply, WisproCustomer } from "../../_lib/types";
+import type { Agent, Client, Conversation, Label, Message, QuickReply } from "../../_lib/types";
 import type { SaeLinkCandidate } from "../../_lib/sae-link-service";
 import { AssignAgentDialog } from "../agents/assign-agent-dialog";
 import { UnknownClientBanner } from "../wispro/unknown-client-banner";
@@ -49,7 +49,6 @@ import { SaeLinkDialog } from "./sae-link-dialog";
 interface ConversationPanelProps {
   conversation: Conversation | null;
   client: Client | null;
-  wisproSnapshot?: WisproCustomer | null;
   allLabels: Label[];
   quickReplies: QuickReply[];
   messages: Message[];
@@ -93,7 +92,6 @@ interface ConversationPanelProps {
 export const ConversationPanel = ({
   conversation,
   client,
-  wisproSnapshot,
   allLabels,
   quickReplies,
   messages,
@@ -276,7 +274,6 @@ export const ConversationPanel = ({
           <ConversationDetails
             conversation={conversation}
             client={client}
-            wisproSnapshot={wisproSnapshot}
             labels={allLabels}
             openCasos={openCasos}
             agents={agents}
@@ -292,7 +289,6 @@ export const ConversationPanel = ({
       <ConversationDetails
         conversation={conversation}
         client={client}
-        wisproSnapshot={wisproSnapshot}
         labels={allLabels}
         openCasos={openCasos}
         agents={agents}
@@ -313,10 +309,7 @@ export const ConversationPanel = ({
           client
             ? {
                 name: client.name,
-                cedula:
-                  client.cedula ||
-                  wisproSnapshot?.national_identification_number ||
-                  null,
+                cedula: client.cedula || null,
               }
             : null
         }
@@ -327,7 +320,7 @@ export const ConversationPanel = ({
         onOpenChange={setIsCasoDialogOpen}
         conversationId={conversation?.id}
         crmClientId={client?.id}
-        wisproClientId={client?.wispro_id}
+        wisproClientId={client?.sae_abonado_id || client?.wispro_id}
         clientName={client?.name}
         clientPhone={
           client?.whatsapp_id || client?.phone || conversation?.customer_phone

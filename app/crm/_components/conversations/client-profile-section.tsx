@@ -1,24 +1,21 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { CRM_SURFACES } from "../../_lib/crm-theme";
+import { CRM_STORAGE_KEY } from "../../_lib/constants";
 import {
   formatClientDebt,
   getAccountTextClass,
-  parseClientEnvoicing,
-  resolveActivePlanLabel,
 } from "../../_lib/client-profile-utils";
-import type { Client, WisproCustomer } from "../../_lib/types";
+import type { Client } from "../../_lib/types";
 import { AvatarInitials } from "../shared/avatar-initials";
 import { Button } from "@/components/ui/button";
-import { digitsOnly } from "@/lib/sae/contract";
-import { SaeChatProfile } from "./sae-chat-profile";
+import { digitsOnly, type SaeChatProfile as SaeProfile } from "@/lib/sae/contract";
 import { ClientOriginBadge } from "../shared/client-origin-badge";
 import { clientBillingOrigin } from "../../_lib/client-origin";
 
 interface ClientProfileSectionProps {
   client: Client;
-  wisproSnapshot?: WisproCustomer | null;
   onOpenSaeLink?: () => void;
   onUnlinkSae?: () => void;
   isUnlinkingSae?: boolean;
@@ -41,30 +38,83 @@ const ProfileField = ({
   </div>
 );
 
+const readAgentId = () => {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(CRM_STORAGE_KEY);
+    if (!raw) return null;
+    const agent = JSON.parse(raw) as { id?: number };
+    const id = Number(agent.id);
+    return Number.isInteger(id) && id > 0 ? id : null;
+  } catch {
+    return null;
+  }
+};
+
 export const ClientProfileSection = ({
   client,
-  wisproSnapshot,
   onOpenSaeLink,
   onUnlinkSae,
   isUnlinkingSae = false,
 }: ClientProfileSectionProps) => {
-  const locationLabel = wisproSnapshot
-    ? [wisproSnapshot.city, wisproSnapshot.state].filter(Boolean).join(", ")
-    : null;
-  const envoicingData = parseClientEnvoicing(client.envoicing);
-  const activePlan = resolveActivePlanLabel({
-    pppProfile: envoicingData?.pppProfile,
-    planName: envoicingData?.planName,
-    clientPlan: client.plan,
-  });
   const origin = clientBillingOrigin(client);
-  const isLinked = origin !== "sin_ficha";
-  const saeCedula = digitsOnly(
-    (client as Client & { cedula?: string | null }).cedula ||
-      wisproSnapshot?.national_identification_number ||
-      envoicingData?.cedula ||
-      "",
-  );
+  const isLinked = origin === "sae";
+  const saeCedula = digitsOnly(client.cedula || "");
+  const [saeProfile, setSaeProfile] = useState<SaeProfile | null>(null);
+  const [saeMessage, setSaeMessage] = useState<string | null>(null);
+  const [isLoadingSae, setIsLoadingSae] = useState(false);
+
+  useEffect(() => {
+    const agentId = readAgentId();
+    if (!agentId || saeCedula.length < 4) {
+      setSaeProfile(null);
+      setSaeMessage(null);
+      setIsLoadingSae(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    const load = async () => {
+      setIsLoadingSae(true);
+      try {
+        const response = await fetch(
+          `/api/crm/sae/profile?cedula=${saeCedula}&agent_id=${agentId}`,
+          { signal: controller.signal },
+        );
+        const payload = (await response.json()) as {
+          connected?: boolean;
+          profile?: SaeProfile | null;
+          message?: string | null;
+        };
+        if (!response.ok || payload.connected === false) {
+          setSaeProfile(null);
+          setSaeMessage(null);
+          return;
+        }
+        setSaeProfile(payload.profile || null);
+        setSaeMessage(payload.message || null);
+      } catch {
+        if (!controller.signal.aborted) {
+          setSaeProfile(null);
+          setSaeMessage(null);
+        }
+      } finally {
+        if (!controller.signal.aborted) setIsLoadingSae(false);
+      }
+    };
+
+    void load();
+    return () => controller.abort();
+  }, [saeCedula, client.id]);
+
+  const statusLabel =
+    saeProfile?.status ||
+    client.account ||
+    (isLoadingSae ? "Consultando SAE…" : "—");
+  const debtValue = saeProfile?.debt ?? null;
+  const hasDebt = Boolean(saeProfile?.hasDebt);
+  const planLabel = saeProfile?.plan || client.plan || "—";
+  const locationLabel = saeProfile?.location || client.zone || null;
 
   return (
     <div className="space-y-4">
@@ -120,13 +170,7 @@ export const ClientProfileSection = ({
         </div>
       </div>
 
-      {wisproSnapshot ? (
-        <ProfileField label="Cédula">
-          <p className={`font-mono text-sm ${CRM_SURFACES.textSecondary}`}>
-            {wisproSnapshot.national_identification_number}
-          </p>
-        </ProfileField>
-      ) : saeCedula ? (
+      {saeCedula ? (
         <ProfileField label="Cédula">
           <p className={`font-mono text-sm ${CRM_SURFACES.textSecondary}`}>
             {saeCedula}
@@ -164,37 +208,41 @@ export const ClientProfileSection = ({
 
       <ProfileField label="Zona">
         <p className={`text-sm font-medium ${CRM_SURFACES.textPrimary}`}>
-          {client.zone || "—"}
+          {saeProfile?.location || client.zone || "—"}
         </p>
       </ProfileField>
 
       <ProfileField label="Estado">
         <p
-          className={`text-sm font-medium ${getAccountTextClass(client.account) || CRM_SURFACES.textPrimary}`}>
-          {client.account || "—"}
+          className={`text-sm font-medium ${
+            getAccountTextClass(client.account) || CRM_SURFACES.textPrimary
+          }`}>
+          {statusLabel}
         </p>
       </ProfileField>
 
       <ProfileField label="Deuda">
         <p
           className={`text-sm font-medium ${
-            envoicingData?.hasDebt
+            hasDebt
               ? "text-red-700 dark:text-red-300"
               : CRM_SURFACES.textPrimary
           }`}>
-          {envoicingData?.hasDebt
-            ? formatClientDebt(envoicingData.debt)
-            : "Sin deuda"}
+          {isLoadingSae && !saeProfile
+            ? "Consultando SAE…"
+            : hasDebt && debtValue != null
+              ? formatClientDebt(Number(debtValue) || 0)
+              : saeMessage && !saeProfile
+                ? saeMessage
+                : "Sin deuda"}
         </p>
       </ProfileField>
 
       <ProfileField label="Plan">
         <p className={`text-sm font-medium ${CRM_SURFACES.textPrimary}`}>
-          {activePlan}
+          {isLoadingSae && !saeProfile ? "Consultando SAE…" : planLabel}
         </p>
       </ProfileField>
-
-      <SaeChatProfile cedula={saeCedula} />
     </div>
   );
 };

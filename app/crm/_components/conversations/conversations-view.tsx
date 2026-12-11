@@ -12,7 +12,6 @@ import type {
   Label,
   Message,
   QuickReply,
-  WisproCustomer,
 } from "../../_lib/types";
 import type { SaeLinkCandidate } from "../../_lib/sae-link-service";
 import { CRM_PANEL, CRM_SURFACES } from "../../_lib/crm-theme";
@@ -35,7 +34,6 @@ interface ConversationsViewProps {
   messages: Message[];
   selectedConversation: Conversation | null;
   selectedClient: Client | null;
-  selectedWisproSnapshot: WisproCustomer | null;
   selectedConversationId: number | null;
   isMessagesLoading: boolean;
   isSendingMessage: boolean;
@@ -91,7 +89,6 @@ export const ConversationsView = ({
   messages,
   selectedConversation,
   selectedClient,
-  selectedWisproSnapshot,
   selectedConversationId,
   isMessagesLoading,
   isSendingMessage,
@@ -171,7 +168,6 @@ export const ConversationsView = ({
         <ConversationPanel
           conversation={selectedConversation}
           client={selectedClient}
-          wisproSnapshot={selectedWisproSnapshot}
           allLabels={labels}
           quickReplies={quickReplies}
           messages={messages}

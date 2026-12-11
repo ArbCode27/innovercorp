@@ -116,7 +116,6 @@ export const CrmShell = () => {
                 messages={crm.messages}
                 selectedConversation={crm.selectedConversation}
                 selectedClient={crm.selectedClient}
-                selectedWisproSnapshot={crm.selectedWisproSnapshot}
                 selectedConversationId={crm.selectedConversationId}
                 isMessagesLoading={crm.isMessagesLoading}
                 isSendingMessage={crm.isSendingMessage}
@@ -162,7 +161,6 @@ export const CrmShell = () => {
                 messages={crm.messages}
                 selectedConversation={crm.selectedConversation}
                 selectedClient={crm.selectedClient}
-                selectedWisproSnapshot={crm.selectedWisproSnapshot}
                 selectedConversationId={crm.selectedConversationId}
                 isMessagesLoading={crm.isMessagesLoading}
                 isSendingMessage={crm.isSendingMessage}

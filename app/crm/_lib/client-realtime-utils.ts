@@ -1,5 +1,4 @@
-import type { Client, WisproCustomer } from "./types";
-import { parseWisproCustomerFromEnvoicing } from "./wispro-webhook";
+import type { Client } from "./types";
 
 /** Upsert a client row into the in-memory CRM list. */
 export const upsertClientInList = (
@@ -15,38 +14,4 @@ export const upsertClientInList = (
   return clients.map((client) =>
     Number(client.id) === incomingId ? { ...client, ...incoming } : client,
   );
-};
-
-/**
- * Keep Wispro UI snapshot in sync with `clients.envoicing` / `wispro_id`
- * (Realtime agent link, billing refresh, etc.).
- */
-export const syncWisproSnapshotFromClient = (
-  current: Record<number, WisproCustomer>,
-  client: Client,
-): Record<number, WisproCustomer> => {
-  const next = { ...current };
-  const wisproId = String(client.wispro_id || "").trim();
-  const clientId = Number(client.id);
-
-  if (!wisproId) {
-    delete next[clientId];
-    return next;
-  }
-
-  const snapshot = parseWisproCustomerFromEnvoicing(client.envoicing);
-  if (snapshot) {
-    next[clientId] = snapshot;
-  }
-
-  return next;
-};
-
-export const didClientGainWisproLink = (
-  previous: Client | null | undefined,
-  next: Client,
-): boolean => {
-  const hadLink = Boolean(String(previous?.wispro_id || "").trim());
-  const hasLink = Boolean(String(next.wispro_id || "").trim());
-  return !hadLink && hasLink;
 };

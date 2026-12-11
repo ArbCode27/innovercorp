@@ -8,7 +8,6 @@ import type {
   Client,
   Conversation,
   Label,
-  WisproCustomer,
 } from "../../_lib/types";
 import { casoStatusLabels } from "../../_lib/wispro-caso-schema";
 import { formatCrmDate } from "../../_lib/formatters";
@@ -20,7 +19,6 @@ import { ClientProfileSection } from "./client-profile-section";
 interface ConversationDetailsProps {
   conversation: Conversation;
   client: Client | null;
-  wisproSnapshot?: WisproCustomer | null;
   labels: Label[];
   openCasos: CrmWisproCaso[];
   agents: Agent[];
@@ -35,7 +33,6 @@ interface ConversationDetailsProps {
 export const ConversationDetails = ({
   conversation,
   client,
-  wisproSnapshot,
   labels,
   openCasos,
   agents,
@@ -63,7 +60,6 @@ export const ConversationDetails = ({
         {client ? (
           <ClientProfileSection
             client={client}
-            wisproSnapshot={wisproSnapshot}
             onOpenSaeLink={onOpenSaeLink}
             onUnlinkSae={onUnlinkSae}
             isUnlinkingSae={isUnlinkingSae}

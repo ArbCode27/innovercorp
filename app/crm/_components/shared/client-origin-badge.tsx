@@ -8,11 +8,9 @@ import {
 
 const ORIGIN_VARIANT: Record<
   ClientBillingOrigin,
-  "success" | "warning" | "info" | "outline"
+  "success" | "outline"
 > = {
   sae: "success",
-  wispro: "warning",
-  migrado: "info",
   sin_ficha: "outline",
 };
 
@@ -23,6 +21,8 @@ interface ClientOriginBadgeProps {
 
 export const ClientOriginBadge = ({ client, className }: ClientOriginBadgeProps) => {
   const origin = clientBillingOrigin(client);
+  if (origin === "sin_ficha") return null;
+
   const label = CLIENT_ORIGIN_LABEL[origin];
 
   return (

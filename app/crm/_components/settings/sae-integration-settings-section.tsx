@@ -72,6 +72,7 @@ export const SaeIntegrationSettingsSection = ({
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
+  const [isPurgingWispro, setIsPurgingWispro] = useState(false);
   const [isPickerOpen, setIsPickerOpen] = useState(false);
   const [catalog, setCatalog] = useState<SaeAccount[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -331,6 +332,42 @@ export const SaeIntegrationSettingsSection = ({
     }
   };
 
+  const handlePurgeWispro = async () => {
+    if (!currentAgent || !isAdmin || isPurgingWispro) return;
+    setIsPurgingWispro(true);
+    try {
+      const response = await fetch("/api/crm/clients/purge-wispro", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ agent_id: currentAgent.id }),
+      });
+      const payload = (await response.json()) as {
+        error?: string;
+        scanned?: number;
+        updated?: number;
+        preservedCedulas?: number;
+        clearedWisproOnly?: number;
+        clearedMigrated?: number;
+      };
+      if (!response.ok) {
+        throw new Error(payload.error || "No se pudieron limpiar las fichas Wispro");
+      }
+      toast.success(
+        `Wispro limpiado: ${payload.updated || 0} actualizados de ${payload.scanned || 0} escaneados` +
+          (payload.preservedCedulas
+            ? ` · ${payload.preservedCedulas} cédulas preservadas`
+            : ""),
+      );
+      toast.message("Recarga el CRM si aún ves datos Wispro en conversaciones abiertas.");
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "No se pudieron limpiar las fichas Wispro",
+      );
+    } finally {
+      setIsPurgingWispro(false);
+    }
+  };
+
   return (
     <section className={`rounded-2xl p-4 md:p-5 ${CRM_SURFACES.elevated}`}>
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -572,14 +609,34 @@ export const SaeIntegrationSettingsSection = ({
           <p className={`text-sm ${CRM_SURFACES.textMuted}`}>
             Solo se importan los contratos de la franquicia {SAE_IMPORT_FRANCHISE}.
           </p>
-          <Button
-            type="button"
-            variant="secondary"
-            disabled={isImporting}
-            onClick={() => void handleImport()}
-            aria-label={`Importar contratos de ${SAE_IMPORT_FRANCHISE}`}>
-            {isImporting ? importLabel || "Importando…" : `Importar contratos de ${SAE_IMPORT_FRANCHISE}`}
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={isImporting || isPurgingWispro}
+              onClick={() => void handleImport()}
+              aria-label={`Importar contratos de ${SAE_IMPORT_FRANCHISE}`}>
+              {isImporting ? importLabel || "Importando…" : `Importar contratos de ${SAE_IMPORT_FRANCHISE}`}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isPurgingWispro || isImporting}
+              onClick={() => void handlePurgeWispro()}
+              aria-label="Limpiar fichas Wispro de clientes">
+              {isPurgingWispro ? (
+                <>
+                  <Loader2 className="mr-2 size-4 animate-spin" aria-hidden="true" />
+                  Limpiando…
+                </>
+              ) : (
+                "Limpiar fichas Wispro"
+              )}
+            </Button>
+          </div>
+          <p className={`text-xs ${CRM_SURFACES.textMuted}`}>
+            La limpieza quita wispro_id y envoicing; conserva WhatsApp, cédula y vínculos SAE.
+          </p>
         </div>
       ) : null}
     </section>

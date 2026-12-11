@@ -16,13 +16,8 @@ import {
   sortConversationsForInbox,
 } from "../_lib/conversation-inbox-utils";
 import { isAdminRole } from "../_lib/agent-role-utils";
-import { parseWisproCustomerFromEnvoicing } from "../_lib/wispro-webhook";
 import { getManualPaymentBlockReason } from "../_lib/client-profile-utils";
-import {
-  didClientGainWisproLink,
-  syncWisproSnapshotFromClient,
-  upsertClientInList,
-} from "../_lib/client-realtime-utils";
+import { upsertClientInList } from "../_lib/client-realtime-utils";
 import { clientBillingOrigin } from "../_lib/client-origin";
 import {
   saeLinkService,
@@ -45,7 +40,6 @@ import type {
   Ticket,
   UpdateQuickReplyInput,
   UpsertAgentInput,
-  WisproCustomer,
 } from "../_lib/types";
 import { DEFAULT_BOT_ENGINE } from "../_lib/bot-engine";
 import { DEFAULT_AI_MODEL } from "../_lib/ai-models";
@@ -106,9 +100,6 @@ export const useCrmData = (agent: Agent | null) => {
   const [myAssignedSelectedLabelId, setMyAssignedSelectedLabelId] = useState<
     number | null
   >(null);
-  const [wisproSnapshotsByClientId, setWisproSnapshotsByClientId] = useState<
-    Record<number, WisproCustomer>
-  >({});
   const {
     sendMessage: sendWhatsAppMessage,
     sendVoiceNote: sendWhatsAppVoiceNote,
@@ -153,10 +144,6 @@ export const useCrmData = (agent: Agent | null) => {
         clients: upsertClientInList(current.clients, incoming),
       }));
 
-      setWisproSnapshotsByClientId((current) =>
-        syncWisproSnapshotFromClient(current, incoming),
-      );
-
       const selectedId = selectedConversationIdRef.current;
       if (!selectedId) return;
 
@@ -167,11 +154,13 @@ export const useCrmData = (agent: Agent | null) => {
         return;
       }
 
-      if (didClientGainWisproLink(previous, incoming)) {
+      const hadSaeLink = Boolean(String(previous?.sae_abonado_id || "").trim());
+      const hasSaeLink = Boolean(String(incoming.sae_abonado_id || "").trim());
+      if (!hadSaeLink && hasSaeLink) {
         toast.success(
           incoming.name
-            ? `Nova vinculó a ${incoming.name}`
-            : "Nova vinculó al cliente",
+            ? `Cliente vinculado: ${incoming.name}`
+            : "Cliente vinculado a SAE",
         );
       }
     },
@@ -383,17 +372,6 @@ export const useCrmData = (agent: Agent | null) => {
     try {
       const nextData = await crmService.loadAll(agent);
       setData(nextData);
-
-      // Rehydrate Wispro snapshots from persisted envoicing (survives reload).
-      const snapshots: Record<number, WisproCustomer> = {};
-      for (const client of nextData.clients) {
-        if (!client.wispro_id) continue;
-        const snapshot = parseWisproCustomerFromEnvoicing(client.envoicing);
-        if (snapshot) {
-          snapshots[Number(client.id)] = snapshot;
-        }
-      }
-      setWisproSnapshotsByClientId(snapshots);
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : "No se pudo cargar el CRM",
@@ -406,6 +384,53 @@ export const useCrmData = (agent: Agent | null) => {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  // Una vez por sesión: limpia wispro_id/envoicing de clientes (solo admin).
+  useEffect(() => {
+    if (!agent?.id || !isAdminRole(agent.role)) return;
+    const storageKey = `crm_purge_wispro_v1_${agent.id}`;
+    try {
+      if (typeof window !== "undefined" && window.sessionStorage.getItem(storageKey)) {
+        return;
+      }
+    } catch {
+      // sessionStorage puede fallar en modo privado
+    }
+
+    let cancelled = false;
+    const run = async () => {
+      try {
+        const response = await fetch("/api/crm/clients/purge-wispro", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ agent_id: agent.id }),
+        });
+        const payload = (await response.json().catch(() => ({}))) as {
+          ok?: boolean;
+          updated?: number;
+          error?: string;
+        };
+        if (!response.ok || !payload.ok) return;
+        try {
+          window.sessionStorage.setItem(storageKey, "1");
+        } catch {
+          // ignore
+        }
+        if (!cancelled && (payload.updated || 0) > 0) {
+          toast.success(
+            `Se limpiaron ${payload.updated} fichas Wispro. Ahora solo se usa SAE.`,
+          );
+          await loadData();
+        }
+      } catch {
+        // La limpieza es best-effort; el admin también puede lanzarla en Ajustes SAE.
+      }
+    };
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [agent, loadData]);
 
   const selectedConversation = useMemo(
     () =>
@@ -428,11 +453,6 @@ export const useCrmData = (agent: Agent | null) => {
     if (!clientId) return null;
     return clientsById.get(clientId) ?? null;
   }, [clientsById, selectedConversation?.client_id]);
-
-  const selectedWisproSnapshot = useMemo(() => {
-    if (!selectedClient) return null;
-    return wisproSnapshotsByClientId[Number(selectedClient.id)] ?? null;
-  }, [selectedClient, wisproSnapshotsByClientId]);
 
   const myAssignedConversations = useMemo(() => {
     if (!agent) return [];
@@ -1434,12 +1454,6 @@ export const useCrmData = (agent: Agent | null) => {
       };
     });
 
-    setWisproSnapshotsByClientId((current) => {
-      const next = { ...current };
-      delete next[Number(saved.id)];
-      return next;
-    });
-
     toast.success(
       wasRelink
         ? `Vinculación SAE actualizada: ${saved.name}`
@@ -1461,12 +1475,6 @@ export const useCrmData = (agent: Agent | null) => {
         client.id === saved.id ? saved : client,
       ),
     }));
-
-    setWisproSnapshotsByClientId((current) => {
-      const next = { ...current };
-      delete next[Number(saved.id)];
-      return next;
-    });
 
     toast.success("Cliente desvinculado");
   };
@@ -1598,7 +1606,6 @@ export const useCrmData = (agent: Agent | null) => {
     messages,
     selectedConversation,
     selectedClient,
-    selectedWisproSnapshot,
     selectedConversationId,
     filteredConversations,
     conversationFilterCounts,
