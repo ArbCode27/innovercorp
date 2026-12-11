@@ -32,10 +32,10 @@ import { CRM_SURFACES } from "../../_lib/crm-theme";
 import { getManualPaymentBlockReason } from "../../_lib/client-profile-utils";
 import { clientBillingOrigin } from "../../_lib/client-origin";
 import type { CrmWisproCaso } from "@/lib/crm-wispro-casos";
-import type { Agent, Client, Conversation, Label, Message, QuickReply, WisproCustomer, WisproSearchResult } from "../../_lib/types";
+import type { Agent, Client, Conversation, Label, Message, QuickReply, WisproCustomer } from "../../_lib/types";
+import type { SaeLinkCandidate } from "../../_lib/sae-link-service";
 import { AssignAgentDialog } from "../agents/assign-agent-dialog";
 import { UnknownClientBanner } from "../wispro/unknown-client-banner";
-import { WisproSearchDialog } from "../wispro/wispro-search-dialog";
 import { CrearCasoWisproDialog } from "../wispro/crear-caso-wispro-dialog";
 import { ResolveConversationDialog } from "./resolve-conversation-dialog";
 import { ConversationDetails } from "./conversation-details";
@@ -44,6 +44,7 @@ import { ConversationMessages } from "./conversation-messages";
 import { ConversationWelcomePanel } from "./conversation-welcome-panel";
 import { MessageComposer } from "./message-composer";
 import { ManualPaymentDialog } from "./manual-payment-dialog";
+import { SaeLinkDialog } from "./sae-link-dialog";
 
 interface ConversationPanelProps {
   conversation: Conversation | null;
@@ -84,9 +85,8 @@ interface ConversationPanelProps {
   onUpdateLabels: (labelIds: number[]) => Promise<void>;
   onQuickToggleLabel: (labelId: number) => Promise<void>;
   onAssignAgent: (conversationId: number, agentId: number) => Promise<void>;
-  onAssociateWispro: (result: WisproSearchResult) => Promise<void>;
-  onUnlinkWispro: () => Promise<void>;
-  onCreatePaymentPromise: () => Promise<void>;
+  onAssociateSae: (candidate: SaeLinkCandidate) => Promise<void>;
+  onUnlinkSae: () => Promise<void>;
   onCasoCreated?: () => void;
 }
 
@@ -118,18 +118,15 @@ export const ConversationPanel = ({
   onUpdateLabels: _onUpdateLabels,
   onQuickToggleLabel,
   onAssignAgent,
-  onAssociateWispro,
-  onUnlinkWispro,
-  onCreatePaymentPromise,
+  onAssociateSae,
+  onUnlinkSae,
   onCasoCreated,
 }: ConversationPanelProps) => {
   const [isNoteDialogOpen, setIsNoteDialogOpen] = useState(false);
   const [isAssignDialogOpen, setIsAssignDialogOpen] = useState(false);
-  const [isWisproDialogOpen, setIsWisproDialogOpen] = useState(false);
+  const [isSaeDialogOpen, setIsSaeDialogOpen] = useState(false);
   const [isUnlinkDialogOpen, setIsUnlinkDialogOpen] = useState(false);
-  const [isUnlinkingWispro, setIsUnlinkingWispro] = useState(false);
-  const [isPromiseDialogOpen, setIsPromiseDialogOpen] = useState(false);
-  const [isCreatingPaymentPromise, setIsCreatingPaymentPromise] = useState(false);
+  const [isUnlinkingSae, setIsUnlinkingSae] = useState(false);
   const [isResolveDialogOpen, setIsResolveDialogOpen] = useState(false);
   const [isDetailsSheetOpen, setIsDetailsSheetOpen] = useState(false);
   const [isCasoDialogOpen, setIsCasoDialogOpen] = useState(false);
@@ -137,8 +134,8 @@ export const ConversationPanel = ({
   const [note, setNote] = useState("");
 
   const clientDisplayName = client?.name || "Número desconocido";
-  const isWisproLinked = Boolean(client?.wispro_id);
-  const wisproDialogMode = isWisproLinked ? "relink" : "link";
+  const isSaeLinked = clientBillingOrigin(client) !== "sin_ficha";
+  const saeDialogMode = isSaeLinked ? "relink" : "link";
   const manualPaymentBlockReason = getManualPaymentBlockReason(client);
 
   if (!conversation) {
@@ -174,14 +171,14 @@ export const ConversationPanel = ({
     await onAssignAgent(conversation.id, agentId);
   };
 
-  const handleAssociateWispro = async (result: WisproSearchResult) => {
-    await onAssociateWispro(result);
+  const handleAssociateSae = async (candidate: SaeLinkCandidate) => {
+    await onAssociateSae(candidate);
   };
 
-  const handleConfirmUnlinkWispro = async () => {
-    setIsUnlinkingWispro(true);
+  const handleConfirmUnlinkSae = async () => {
+    setIsUnlinkingSae(true);
     try {
-      await onUnlinkWispro();
+      await onUnlinkSae();
       setIsUnlinkDialogOpen(false);
     } catch (error) {
       toast.error(
@@ -190,23 +187,7 @@ export const ConversationPanel = ({
           : "No se pudo desvincular el cliente",
       );
     } finally {
-      setIsUnlinkingWispro(false);
-    }
-  };
-
-  const handleConfirmPaymentPromise = async () => {
-    setIsCreatingPaymentPromise(true);
-    try {
-      await onCreatePaymentPromise();
-      setIsPromiseDialogOpen(false);
-    } catch (error) {
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : "No se pudo crear la promesa de pago",
-      );
-    } finally {
-      setIsCreatingPaymentPromise(false);
+      setIsUnlinkingSae(false);
     }
   };
 
@@ -301,6 +282,9 @@ export const ConversationPanel = ({
             agents={agents}
             className="block h-full w-full border-l-0 bg-transparent lg:hidden"
             onToggleLabel={onQuickToggleLabel}
+            onOpenSaeLink={() => setIsSaeDialogOpen(true)}
+            onUnlinkSae={() => setIsUnlinkDialogOpen(true)}
+            isUnlinkingSae={isUnlinkingSae}
             onOpenCreateCaso={() => setIsCasoDialogOpen(true)}
           />
         </SheetContent>
@@ -313,20 +297,26 @@ export const ConversationPanel = ({
         openCasos={openCasos}
         agents={agents}
         onToggleLabel={onQuickToggleLabel}
+        onOpenSaeLink={() => setIsSaeDialogOpen(true)}
+        onUnlinkSae={() => setIsUnlinkDialogOpen(true)}
+        isUnlinkingSae={isUnlinkingSae}
         onOpenCreateCaso={() => setIsCasoDialogOpen(true)}
       />
 
-      <WisproSearchDialog
-        open={isWisproDialogOpen}
-        onOpenChange={setIsWisproDialogOpen}
-        onAssociate={handleAssociateWispro}
-        mode={wisproDialogMode}
+      <SaeLinkDialog
+        open={isSaeDialogOpen}
+        onOpenChange={setIsSaeDialogOpen}
+        agentId={currentAgent.id}
+        onAssociate={handleAssociateSae}
+        mode={saeDialogMode}
         currentLink={
           client
             ? {
                 name: client.name,
-                cedula: wisproSnapshot?.national_identification_number,
-                wisproSnapshot,
+                cedula:
+                  client.cedula ||
+                  wisproSnapshot?.national_identification_number ||
+                  null,
               }
             : null
         }
@@ -349,7 +339,7 @@ export const ConversationPanel = ({
       <AlertDialog
         open={isUnlinkDialogOpen}
         onOpenChange={(open) => {
-          if (!isUnlinkingWispro) setIsUnlinkDialogOpen(open);
+          if (!isUnlinkingSae) setIsUnlinkDialogOpen(open);
         }}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -357,7 +347,7 @@ export const ConversationPanel = ({
               ¿Desvincular cliente?
             </AlertDialogTitle>
             <AlertDialogDescription className={CRM_SURFACES.textMuted}>
-              Se quitará la ficha del abonado de{" "}
+              Se quitará la ficha SAE de{" "}
               <span className={`font-medium ${CRM_SURFACES.textPrimary}`}>
                 {clientDisplayName}
               </span>
@@ -366,53 +356,17 @@ export const ConversationPanel = ({
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={isUnlinkingWispro}>
+            <AlertDialogCancel disabled={isUnlinkingSae}>
               Cancelar
             </AlertDialogCancel>
             <AlertDialogAction
-              disabled={isUnlinkingWispro}
+              disabled={isUnlinkingSae}
               onClick={(event) => {
                 event.preventDefault();
-                void handleConfirmUnlinkWispro();
+                void handleConfirmUnlinkSae();
               }}
               className="bg-rose-600 text-white hover:bg-rose-700 dark:bg-rose-600 dark:hover:bg-rose-500">
-              {isUnlinkingWispro ? "Desvinculando..." : "Desvincular"}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      <AlertDialog
-        open={isPromiseDialogOpen}
-        onOpenChange={(open) => {
-          if (!isCreatingPaymentPromise) setIsPromiseDialogOpen(open);
-        }}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle className={CRM_SURFACES.textPrimary}>
-              ¿Crear promesa de pago (48h)?
-            </AlertDialogTitle>
-            <AlertDialogDescription className={CRM_SURFACES.textMuted}>
-              Se creará una promesa de pago para{" "}
-              <span className={`font-medium ${CRM_SURFACES.textPrimary}`}>
-                {clientDisplayName}
-              </span>
-              , válida por 48 horas, solo si el servicio está suspendido. Si el
-              servicio está activo, no se crea. El cliente no recibirá ningún
-              mensaje de WhatsApp sobre esta acción.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={isCreatingPaymentPromise}>
-              Cancelar
-            </AlertDialogCancel>
-            <AlertDialogAction
-              disabled={isCreatingPaymentPromise}
-              onClick={(event) => {
-                event.preventDefault();
-                void handleConfirmPaymentPromise();
-              }}>
-              {isCreatingPaymentPromise ? "Creando..." : "Crear promesa"}
+              {isUnlinkingSae ? "Desvinculando..." : "Desvincular"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

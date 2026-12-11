@@ -16,7 +16,6 @@ import {
   type TechnicianIdentityRow,
   type TechnicianVerificationMethod,
 } from "./technician-identity";
-import { listTechnicians } from "./wispro";
 import type { WisproEmployee } from "./wispro-types";
 import { sendWhatsAppText } from "./whatsapp-outbound";
 
@@ -219,16 +218,10 @@ export const syncCrmTechnicians = async (
   const secret = readHmacSecret();
   if (!secret) return { ok: false as const, upserted: 0, deactivated: 0 };
 
-  let employees = input?.employees;
-  if (!employees) {
-    try {
-      employees = await listTechnicians({
-        forceRefresh: Boolean(input?.forceRefresh),
-      });
-    } catch (error) {
-      console.warn(`${LOG_PREFIX} sync_list_failed`, error);
-      return { ok: false as const, upserted: 0, deactivated: 0 };
-    }
+  const employees = input?.employees;
+  if (!employees?.length) {
+    // Wispro catalog sync removed; technicians are managed locally in CRM.
+    return { ok: false as const, upserted: 0, deactivated: 0 };
   }
 
   const seenIds = new Set<string>();

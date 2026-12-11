@@ -15,7 +15,7 @@ const parseError = async (response: Response, fallback: string) => {
 
 export const installationClient = {
   async loadEmployees() {
-    const response = await fetch("/api/crm/wispro/catalog", {
+    const response = await fetch("/api/crm/catalog", {
       cache: "no-store",
     });
     const payload = (await response.json()) as {

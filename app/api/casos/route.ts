@@ -1,6 +1,5 @@
 import { randomUUID } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { WisproHttpError } from "@/lib/wispro";
 import {
   createCasoSchema,
   manageCasoSchema,
@@ -347,13 +346,8 @@ export async function PATCH(request: NextRequest) {
     );
   } catch (error) {
     const message =
-      error instanceof WisproHttpError
-        ? error.message
-        : error instanceof Error
-          ? error.message
-          : "No se pudo reintentar el caso";
-    const status = error instanceof WisproHttpError ? error.status : 500;
-    return NextResponse.json({ error: message }, { status });
+      error instanceof Error ? error.message : "No se pudo reintentar el caso";
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }
 
@@ -506,13 +500,8 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: error.message }, { status });
     }
     const message =
-      error instanceof WisproHttpError
-        ? error.message
-        : error instanceof Error
-          ? error.message
-          : "No se pudo actualizar el ticket";
-    const status = error instanceof WisproHttpError ? error.status : 500;
-    return NextResponse.json({ error: message }, { status });
+      error instanceof Error ? error.message : "No se pudo actualizar el ticket";
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }
 

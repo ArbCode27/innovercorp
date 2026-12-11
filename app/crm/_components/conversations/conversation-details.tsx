@@ -26,11 +26,9 @@ interface ConversationDetailsProps {
   agents: Agent[];
   className?: string;
   onToggleLabel: (labelId: number) => Promise<void>;
-  onOpenWispro?: () => void;
-  onUnlinkWispro?: () => void;
-  isUnlinkingWispro?: boolean;
-  onCreatePaymentPromise?: () => void;
-  isCreatingPaymentPromise?: boolean;
+  onOpenSaeLink?: () => void;
+  onUnlinkSae?: () => void;
+  isUnlinkingSae?: boolean;
   onOpenCreateCaso?: () => void;
 }
 
@@ -43,11 +41,9 @@ export const ConversationDetails = ({
   agents,
   className,
   onToggleLabel,
-  onOpenWispro,
-  onUnlinkWispro,
-  isUnlinkingWispro = false,
-  onCreatePaymentPromise,
-  isCreatingPaymentPromise = false,
+  onOpenSaeLink,
+  onUnlinkSae,
+  isUnlinkingSae = false,
   onOpenCreateCaso,
 }: ConversationDetailsProps) => {
   const onlineAgents = agents.filter(
@@ -68,21 +64,19 @@ export const ConversationDetails = ({
           <ClientProfileSection
             client={client}
             wisproSnapshot={wisproSnapshot}
-            onOpenWispro={onOpenWispro}
-            onUnlinkWispro={onUnlinkWispro}
-            isUnlinkingWispro={isUnlinkingWispro}
-            onCreatePaymentPromise={onCreatePaymentPromise}
-            isCreatingPaymentPromise={isCreatingPaymentPromise}
+            onOpenSaeLink={onOpenSaeLink}
+            onUnlinkSae={onUnlinkSae}
+            isUnlinkingSae={isUnlinkingSae}
           />
         ) : (
           <div className="space-y-3">
             <p className="text-sm text-amber-700 dark:text-amber-300">
-              Número desconocido. Busca al cliente por cédula o nombre para asociarlo a esta
+              Número desconocido. Busca al cliente en SAE por cédula o nombre para asociarlo a esta
               conversación.
             </p>
-            {onOpenWispro ? (
-              <Button type="button" variant="secondary" size="sm" onClick={onOpenWispro}>
-                Buscar cliente
+            {onOpenSaeLink ? (
+              <Button type="button" variant="secondary" size="sm" onClick={onOpenSaeLink}>
+                Buscar cliente SAE
               </Button>
             ) : null}
           </div>

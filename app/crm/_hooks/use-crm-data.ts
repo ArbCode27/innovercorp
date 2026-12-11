@@ -15,7 +15,6 @@ import {
   applyInboundMessageToConversation,
   sortConversationsForInbox,
 } from "../_lib/conversation-inbox-utils";
-import { wisproService } from "../_lib/wispro-service";
 import { isAdminRole } from "../_lib/agent-role-utils";
 import { parseWisproCustomerFromEnvoicing } from "../_lib/wispro-webhook";
 import { getManualPaymentBlockReason } from "../_lib/client-profile-utils";
@@ -24,6 +23,11 @@ import {
   syncWisproSnapshotFromClient,
   upsertClientInList,
 } from "../_lib/client-realtime-utils";
+import { clientBillingOrigin } from "../_lib/client-origin";
+import {
+  saeLinkService,
+  type SaeLinkCandidate,
+} from "../_lib/sae-link-service";
 import { useSendMessage } from "./use-send-message";
 import type {
   Agent,
@@ -42,7 +46,6 @@ import type {
   UpdateQuickReplyInput,
   UpsertAgentInput,
   WisproCustomer,
-  WisproSearchResult,
 } from "../_lib/types";
 import { DEFAULT_BOT_ENGINE } from "../_lib/bot-engine";
 import { DEFAULT_AI_MODEL } from "../_lib/ai-models";
@@ -1392,107 +1395,65 @@ export const useCrmData = (agent: Agent | null) => {
     toast.success(`${saved.name} agregado`);
   };
 
-  const associateWisproToConversation = async (result: WisproSearchResult) => {
-    if (!selectedConversation) return;
+  const associateSaeToConversation = async (candidate: SaeLinkCandidate) => {
+    if (!selectedConversation || !agent?.id) return;
 
-    const { customer, invoicing } = result;
-    const wasRelink = Boolean(selectedClient?.wispro_id);
-    const linkId =
-      typeof crypto !== "undefined" && "randomUUID" in crypto
-        ? crypto.randomUUID()
-        : `link_${Date.now()}`;
+    const wasRelink = clientBillingOrigin(selectedClient) !== "sin_ficha";
 
-    console.log("[WISPRO_ASSOCIATE] ui_associate_start", {
-      linkId,
+    const linked = await saeLinkService.linkToConversation({
+      agentId: agent.id,
       conversationId: selectedConversation.id,
-      existingClientId: selectedConversation.client_id,
-      wisproId: customer.id,
-      cedula: customer.national_identification_number,
-      wasRelink,
-      conversationPhone: selectedConversation.customer_phone || null,
-      clientWhatsappId: selectedClient?.whatsapp_id || null,
+      clientId: selectedConversation.client_id ?? selectedClient?.id ?? null,
+      phone:
+        selectedClient?.whatsapp_id ??
+        selectedConversation.customer_phone ??
+        selectedClient?.phone ??
+        null,
+      candidate,
     });
 
-    try {
-      const saved = await wisproService.associateToConversation({
-        conversationId: selectedConversation.id,
-        customer,
-        invoicing,
-        existingClientId: selectedConversation.client_id,
-        conversationPhone:
-          selectedConversation.customer_phone ??
-          selectedClient?.phone ??
-          selectedClient?.whatsapp_id ??
-          null,
-        whatsappId:
-          selectedClient?.whatsapp_id ??
-          selectedConversation.customer_phone ??
-          null,
-        waName: selectedClient?.wa_name ?? null,
-        linkId,
-      });
-
-      console.log("[WISPRO_ASSOCIATE] ui_associate_ok", {
-        linkId,
-        conversationId: selectedConversation.id,
-        clientId: saved.id,
-        wisproId: saved.wispro_id || null,
-        hasWhatsappId: Boolean(saved.whatsapp_id),
-        hasEnvoicing: Boolean(saved.envoicing),
-        account: saved.account,
-      });
-
-      if (!saved.wispro_id) {
-        console.error("[WISPRO_ASSOCIATE] ui_verify_failed_wispro_id_null", {
-          linkId,
-          clientId: saved.id,
-          expectedWisproId: customer.id,
-        });
-      }
-
-      setData((current) => {
-        const clientExists = current.clients.some((client) => client.id === saved.id);
-
-        return {
-          ...current,
-          clients: clientExists
-            ? current.clients.map((client) =>
-                client.id === saved.id ? saved : client,
-              )
-            : [...current.clients, saved],
-          conversations: current.conversations.map((conversation) =>
-            conversation.id === selectedConversation.id
-              ? { ...conversation, client_id: saved.id }
-              : conversation,
-          ),
-        };
-      });
-
-      setWisproSnapshotsByClientId((current) => ({
-        ...current,
-        [Number(saved.id)]: customer,
-      }));
-
-      toast.success(
-        wasRelink
-          ? `Vinculación actualizada: ${saved.name}`
-          : `${saved.name} asociado a la conversación`,
-      );
-    } catch (error) {
-      console.error("[WISPRO_ASSOCIATE] ui_associate_error", {
-        linkId,
-        conversationId: selectedConversation.id,
-        wisproId: customer.id,
-        message: error instanceof Error ? error.message : String(error),
-      });
-      throw error;
+    const saved = await crmService.getClientById(linked.clientId);
+    if (!saved) {
+      throw new Error("La vinculación SAE no devolvió el cliente del CRM");
     }
+
+    setData((current) => {
+      const clientExists = current.clients.some((client) => client.id === saved.id);
+      return {
+        ...current,
+        clients: clientExists
+          ? current.clients.map((client) =>
+              client.id === saved.id ? saved : client,
+            )
+          : [...current.clients, saved],
+        conversations: current.conversations.map((conversation) =>
+          conversation.id === selectedConversation.id
+            ? { ...conversation, client_id: saved.id }
+            : conversation,
+        ),
+      };
+    });
+
+    setWisproSnapshotsByClientId((current) => {
+      const next = { ...current };
+      delete next[Number(saved.id)];
+      return next;
+    });
+
+    toast.success(
+      wasRelink
+        ? `Vinculación SAE actualizada: ${saved.name}`
+        : `${saved.name} asociado a la conversación (SAE)`,
+    );
   };
 
-  const unlinkWisproFromClient = async () => {
-    if (!selectedClient?.id) return;
+  const unlinkSaeFromClient = async () => {
+    if (!selectedClient?.id || !agent?.id) return;
 
-    const saved = await wisproService.unlinkFromClient(selectedClient.id);
+    const saved = await saeLinkService.unlinkFromClient({
+      agentId: agent.id,
+      clientId: selectedClient.id,
+    });
 
     setData((current) => ({
       ...current,
@@ -1508,21 +1469,6 @@ export const useCrmData = (agent: Agent | null) => {
     });
 
     toast.success("Cliente desvinculado");
-  };
-
-  const createWisproPaymentPromise = async () => {
-    if (!selectedClient?.id && !selectedConversation?.id) {
-      throw new Error("Selecciona una conversación con cliente vinculado");
-    }
-
-    const result = await wisproService.createPaymentPromise({
-      clientId: selectedClient?.id,
-      conversationId: selectedConversation?.id,
-      hours: 48,
-    });
-
-    toast.success(`Promesa de pago creada hasta ${result.validUntil}`);
-    return result;
   };
 
   const createTicket = async (input: CreateTicketInput) => {
@@ -1707,9 +1653,8 @@ export const useCrmData = (agent: Agent | null) => {
     claimConversationForAgent,
     applyConversationClaimLocally,
     createClient,
-    associateWisproToConversation,
-    unlinkWisproFromClient,
-    createWisproPaymentPromise,
+    associateSaeToConversation,
+    unlinkSaeFromClient,
     createTicket,
     createLabel,
     deleteLabel,

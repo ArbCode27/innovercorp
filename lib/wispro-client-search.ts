@@ -9,7 +9,7 @@ const MIN_QUERY_LENGTH = 2;
 const MIN_DOCUMENT_DIGITS = 5;
 const MAX_DOCUMENT_DIGITS = 12;
 
-/** Official Wispro GET /clients filters (doc.cloud.wispro.co/reference/clients). */
+/** Local helpers to detect document-like search queries for CRM client lookup. */
 export const WISPRO_CLIENT_NAME_FILTER = "name_unaccent_cont";
 export const WISPRO_CLIENT_DOCUMENT_FILTER =
   "national_identification_number_eq";

@@ -25,50 +25,48 @@ import {
 } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
 import { CRM_SURFACES } from "../../_lib/crm-theme";
-import type { WisproCustomer, WisproSearchResult } from "../../_lib/types";
-import { wisproService } from "../../_lib/wispro-service";
-import { formatClientDebt } from "../../_lib/client-profile-utils";
+import {
+  saeLinkService,
+  type SaeLinkCandidate,
+} from "../../_lib/sae-link-service";
 
 const getErrorMessage = (error: unknown, fallback: string) => {
-  if (error instanceof Error) {
-    return error.message;
-  }
-
+  if (error instanceof Error) return error.message;
   if (typeof error === "object" && error !== null && "message" in error) {
     return String((error as { message: string }).message);
   }
-
   return fallback;
 };
 
-export type WisproDialogMode = "link" | "relink";
+export type SaeLinkDialogMode = "link" | "relink";
 
-interface WisproSearchDialogProps {
+interface SaeLinkDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onAssociate: (result: WisproSearchResult) => Promise<void>;
-  mode?: WisproDialogMode;
+  agentId: number;
+  onAssociate: (candidate: SaeLinkCandidate) => Promise<void>;
+  mode?: SaeLinkDialogMode;
   currentLink?: {
     name: string;
     cedula?: string | null;
-    wisproSnapshot?: WisproCustomer | null;
   } | null;
 }
 
-export const WisproSearchDialog = ({
+export const SaeLinkDialog = ({
   open,
   onOpenChange,
+  agentId,
   onAssociate,
   mode = "link",
   currentLink = null,
-}: WisproSearchDialogProps) => {
-  const [cedula, setCedula] = useState("");
-  const [results, setResults] = useState<WisproSearchResult[]>([]);
+}: SaeLinkDialogProps) => {
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<SaeLinkCandidate[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [isSearching, setIsSearching] = useState(false);
   const [isAssociating, setIsAssociating] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
-  const [pendingResult, setPendingResult] = useState<WisproSearchResult | null>(
+  const [pendingResult, setPendingResult] = useState<SaeLinkCandidate | null>(
     null,
   );
 
@@ -76,7 +74,7 @@ export const WisproSearchDialog = ({
 
   useEffect(() => {
     if (!open) {
-      setCedula("");
+      setQuery("");
       setResults([]);
       setError(null);
       setHasSearched(false);
@@ -88,10 +86,9 @@ export const WisproSearchDialog = ({
 
   const handleSearch = async (event?: FormEvent) => {
     event?.preventDefault();
-
-    const normalized = cedula.trim();
+    const normalized = query.trim();
     if (!normalized) {
-      setError("Ingresa la cédula o RIF (solo números)");
+      setError("Ingresa cédula (números) o nombre del abonado");
       return;
     }
 
@@ -101,24 +98,25 @@ export const WisproSearchDialog = ({
     setHasSearched(false);
 
     try {
-      const searchResults = await wisproService.searchByCedula(normalized);
+      const searchResults = await saeLinkService.search({
+        agentId,
+        query: normalized,
+      });
       setResults(searchResults);
       setHasSearched(true);
-
       if (!searchResults.length) {
-        setError("No se encontró ningún cliente con ese documento.");
+        setError("No se encontró ningún abonado SAE con ese dato.");
       }
     } catch (searchError) {
-      setError(getErrorMessage(searchError, "Error al consultar el abonado"));
+      setError(getErrorMessage(searchError, "Error al consultar SAE"));
     } finally {
       setIsSearching(false);
     }
   };
 
-  const applyAssociate = async (result: WisproSearchResult) => {
+  const applyAssociate = async (result: SaeLinkCandidate) => {
     setIsAssociating(true);
     setError(null);
-
     try {
       await onAssociate(result);
       setPendingResult(null);
@@ -130,7 +128,7 @@ export const WisproSearchDialog = ({
     }
   };
 
-  const handleAssociateClick = (result: WisproSearchResult) => {
+  const handleAssociateClick = (result: SaeLinkCandidate) => {
     if (isRelink) {
       setPendingResult(result);
       return;
@@ -138,60 +136,52 @@ export const WisproSearchDialog = ({
     void applyAssociate(result);
   };
 
-  const currentCedula =
-    currentLink?.cedula ||
-    currentLink?.wisproSnapshot?.national_identification_number ||
-    null;
-
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
-              {isRelink ? "Cambiar vinculación" : "Buscar cliente"}
+              {isRelink ? "Cambiar vinculación SAE" : "Buscar cliente en SAE"}
             </DialogTitle>
             <DialogDescription className={CRM_SURFACES.textMuted}>
               {isRelink
-                ? "Busca por cédula o RIF (solo números). El chat de WhatsApp se mantiene; solo se actualiza la ficha del abonado."
-                : "Consulta por cédula o RIF (solo números, sin V ni J) y asocia el resultado a la conversación activa."}
+                ? "Busca por cédula o nombre. El chat de WhatsApp se mantiene; solo se actualiza la ficha del abonado SAE."
+                : "Consulta SAE por cédula o nombre y asocia el resultado a la conversación activa."}
             </DialogDescription>
           </DialogHeader>
 
           {isRelink && currentLink ? (
             <div
-              className={`rounded-2xl border px-3 py-2 text-xs ${CRM_SURFACES.border}  ${CRM_SURFACES.textSecondary}`}>
+              className={`rounded-2xl border px-3 py-2 text-xs ${CRM_SURFACES.border} ${CRM_SURFACES.textSecondary}`}>
               Vinculación actual:{" "}
               <span className={`font-medium ${CRM_SURFACES.textPrimary}`}>
                 {currentLink.name}
               </span>
-              {currentCedula ? ` · Doc. ${currentCedula}` : null}
+              {currentLink.cedula ? ` · Doc. ${currentLink.cedula}` : null}
             </div>
           ) : null}
 
           <form onSubmit={handleSearch} className="space-y-4">
             <div className="space-y-2">
               <label
-                htmlFor="client-cedula"
+                htmlFor="sae-client-query"
                 className={`text-xs font-medium uppercase tracking-wide ${CRM_SURFACES.textLabel}`}>
-                Número de cédula o RIF
+                Cédula o nombre
               </label>
               <div className="flex gap-2">
                 <Input
-                  id="client-cedula"
-                  value={cedula}
-                  onChange={(event) =>
-                    setCedula(event.target.value.replace(/\D/g, ""))
-                  }
-                  placeholder="Solo números, ej: 299858854"
-                  inputMode="numeric"
+                  id="sae-client-query"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  placeholder="Ej: 29985885 o Juan Pérez"
                   autoComplete="off"
                   disabled={isSearching || isAssociating}
                 />
                 <Button
                   type="submit"
                   disabled={isSearching || isAssociating}
-                  aria-label="Buscar cliente">
+                  aria-label="Buscar cliente en SAE">
                   <Search className="size-4" aria-hidden="true" />
                   Buscar
                 </Button>
@@ -199,7 +189,7 @@ export const WisproSearchDialog = ({
             </div>
           </form>
 
-          {isSearching ? <LoadingState label="Buscando cliente..." /> : null}
+          {isSearching ? <LoadingState label="Buscando en SAE..." /> : null}
 
           {error ? (
             <p className="text-sm text-red-600 dark:text-red-300" role="alert">
@@ -208,38 +198,34 @@ export const WisproSearchDialog = ({
           ) : null}
 
           {results.length ? (
-            <ul className="space-y-2" aria-label="Resultados de clientes">
+            <ul className="space-y-2" aria-label="Resultados SAE">
               {results.map((result) => (
-                <li key={result.customer.id}>
+                <li key={result.abonadoId}>
                   <button
                     type="button"
                     disabled={isAssociating}
                     onClick={() => handleAssociateClick(result)}
                     className={`w-full rounded-2xl border p-3 text-left transition-colors disabled:opacity-60 ${CRM_SURFACES.border} ${CRM_SURFACES.card} ${CRM_SURFACES.hover} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-crm-accent`}>
                     <p className={`text-sm font-medium ${CRM_SURFACES.textPrimary}`}>
-                      {result.customer.name}
+                      {result.nombre || "Sin nombre"}
                     </p>
                     <p className={`mt-1 text-xs ${CRM_SURFACES.textMuted}`}>
-                      Doc.: {result.customer.national_identification_number}
-                      {result.customer.city || result.customer.state
-                        ? ` · ${[result.customer.city, result.customer.state].filter(Boolean).join(", ")}`
-                        : ""}
+                      Doc.: {result.cedula || "—"}
+                      {result.nroContrato ? ` · Contrato ${result.nroContrato}` : ""}
                     </p>
                     <p className={`mt-0.5 text-xs ${CRM_SURFACES.textMuted}`}>
-                      Tel: {result.customer.phone_mobile || "No registrado"} · Zona:{" "}
-                      {result.customer.zone_name || "—"}
+                      Estado: {result.estado || "—"}
+                      {result.franquicia ? ` · ${result.franquicia}` : ""}
                     </p>
-                    <p className={`mt-0.5 text-xs ${CRM_SURFACES.textMuted}`}>
-                      Deuda:{" "}
-                      {result.invoicing.hasDebt
-                        ? formatClientDebt(result.invoicing.debt)
-                        : "Sin deuda"}
-                      {" · "}
-                      Estado: {result.invoicing.accountStatus}
-                      {result.invoicing.serviceSuspended ? " (suspendido)" : ""}
-                    </p>
+                    {result.direccion ? (
+                      <p className={`mt-0.5 text-xs ${CRM_SURFACES.textMuted}`}>
+                        {result.direccion}
+                      </p>
+                    ) : null}
                     <Badge variant="success" className="mt-2">
-                      {isRelink ? "Haz clic para cambiar vinculación" : "Haz clic para asociar"}
+                      {isRelink
+                        ? "Haz clic para cambiar vinculación"
+                        : "Haz clic para asociar"}
                     </Badge>
                   </button>
                 </li>
@@ -249,7 +235,7 @@ export const WisproSearchDialog = ({
 
           {hasSearched && !isSearching && !results.length && !error ? (
             <p className={`text-sm ${CRM_SURFACES.textMuted}`}>
-              No se encontraron resultados para esa cédula.
+              No se encontraron resultados en SAE.
             </p>
           ) : null}
 
@@ -279,16 +265,14 @@ export const WisproSearchDialog = ({
               Vas a reemplazar{" "}
               <strong className={CRM_SURFACES.textPrimary}>
                 {currentLink?.name || "la vinculación actual"}
-                {currentCedula ? ` (${currentCedula})` : ""}
+                {currentLink?.cedula ? ` (${currentLink.cedula})` : ""}
               </strong>{" "}
               por{" "}
               <strong className={CRM_SURFACES.textPrimary}>
-                {pendingResult?.customer.name}
-                {pendingResult
-                  ? ` (${pendingResult.customer.national_identification_number})`
-                  : ""}
+                {pendingResult?.nombre || "el abonado SAE"}
+                {pendingResult?.cedula ? ` (${pendingResult.cedula})` : ""}
               </strong>
-              . El chat de WhatsApp se mantiene; solo cambia la ficha del abonado.
+              . El chat de WhatsApp se mantiene; solo cambia la ficha SAE.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

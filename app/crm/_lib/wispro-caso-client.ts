@@ -30,7 +30,7 @@ export const wisproCasoClient = {
     if (input?.refresh) params.set("refresh", "1");
     if (input?.allEmployees) params.set("allEmployees", "1");
     const response = await fetch(
-      `/api/crm/wispro/catalog?${params.toString()}`,
+      `/api/crm/catalog?${params.toString()}`,
       { cache: "no-store" },
     );
     const payload = (await response.json()) as {
@@ -51,7 +51,7 @@ export const wisproCasoClient = {
 
   async searchClients(query: string) {
     const response = await fetch(
-      `/api/crm/wispro/clients-search?q=${encodeURIComponent(query)}`,
+      `/api/crm/clients-search?q=${encodeURIComponent(query)}`,
       { cache: "no-store" },
     );
     const payload = (await response.json()) as {
@@ -66,7 +66,7 @@ export const wisproCasoClient = {
 
   async getClient(id: string) {
     const response = await fetch(
-      `/api/crm/wispro/clients-search?id=${encodeURIComponent(id)}`,
+      `/api/crm/clients-search?id=${encodeURIComponent(id)}`,
       { cache: "no-store" },
     );
     const payload = (await response.json()) as {
@@ -79,19 +79,8 @@ export const wisproCasoClient = {
     return payload.clients?.[0] || null;
   },
 
-  async listContracts(clientId: string) {
-    const response = await fetch(
-      `/api/crm/wispro/contracts?clientId=${encodeURIComponent(clientId)}`,
-      { cache: "no-store" },
-    );
-    const payload = (await response.json()) as {
-      contracts?: WisproContractHit[];
-      error?: string;
-    };
-    if (!response.ok) {
-      throw new Error(payload.error || "No se cargaron los contratos");
-    }
-    return payload.contracts || [];
+  async listContracts(_clientId: string): Promise<WisproContractHit[]> {
+    return [];
   },
 
   async listCrmCasos() {
@@ -121,16 +110,8 @@ export const wisproCasoClient = {
     return payload.caso;
   },
 
-  async listIssues() {
-    const response = await fetch("/api/crm/wispro/issues", { cache: "no-store" });
-    const payload = (await response.json()) as {
-      issues?: WisproIssueHit[];
-      error?: string;
-    };
-    if (!response.ok) {
-      throw new Error(payload.error || "No se cargaron los tickets");
-    }
-    return payload.issues || [];
+  async listIssues(): Promise<WisproIssueHit[]> {
+    return [];
   },
 
   async createCaso(input: CreateCasoInput) {

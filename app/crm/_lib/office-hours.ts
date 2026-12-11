@@ -37,10 +37,9 @@ export const DEFAULT_OFFICE_HOURS: OfficeHoursConfig = {
 };
 
 export const DEFAULT_AFTER_HOURS_PAYMENT_TOOLS = [
-  "lookup_wispro_by_cedula",
+  "lookup_sae_by_cedula",
   "submit_payment_receipt",
   "get_bcv_rate",
-  "link_wispro_client",
   "get_client_ticket",
   "list_my_pending_tickets",
   "get_my_ticket_detail",

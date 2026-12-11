@@ -143,11 +143,8 @@ export const CrmShell = () => {
                 onUpdateLabels={crm.updateLabels}
                 onQuickToggleLabel={crm.quickToggleLabel}
                 onAssignAgent={crm.assignAgent}
-                onAssociateWispro={crm.associateWisproToConversation}
-                onUnlinkWispro={crm.unlinkWisproFromClient}
-                onCreatePaymentPromise={async () => {
-                  await crm.createWisproPaymentPromise();
-                }}
+                onAssociateSae={crm.associateSaeToConversation}
+                onUnlinkSae={crm.unlinkSaeFromClient}
                 onCasoCreated={refreshOpenCasos}
                 onOpenSettingsView={handleSelectView}
               />
@@ -191,11 +188,8 @@ export const CrmShell = () => {
                 onUpdateLabels={crm.updateLabels}
                 onQuickToggleLabel={crm.quickToggleLabel}
                 onAssignAgent={crm.assignAgent}
-                onAssociateWispro={crm.associateWisproToConversation}
-                onUnlinkWispro={crm.unlinkWisproFromClient}
-                onCreatePaymentPromise={async () => {
-                  await crm.createWisproPaymentPromise();
-                }}
+                onAssociateSae={crm.associateSaeToConversation}
+                onUnlinkSae={crm.unlinkSaeFromClient}
                 onCasoCreated={refreshOpenCasos}
                 onOpenSettingsView={handleSelectView}
                 isBulkProcessing={crm.isBulkProcessing}

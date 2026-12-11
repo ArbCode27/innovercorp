@@ -193,7 +193,7 @@ export const SupervisorFormDialog = ({
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <Label htmlFor="supervisor-wispro-employee">
-                  Vincular empleado Wispro (opcional)
+                  Vincular técnico del catálogo (opcional)
                 </Label>
                 {wisproEmployeeId ? (
                   <button

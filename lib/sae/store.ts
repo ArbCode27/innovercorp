@@ -103,6 +103,7 @@ export const loadSaeCredentials = async (
         apiToken: parsed.apiToken,
         apiConnect: parsed.apiConnect,
         baseUrl: config.base_url || SAE_DEFAULT_BASE_URL,
+        testContractId: config.test_contract_id,
       } satisfies SaeCredentials,
       secretError: null,
     };

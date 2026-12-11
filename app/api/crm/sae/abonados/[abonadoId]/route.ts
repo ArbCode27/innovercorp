@@ -6,6 +6,11 @@ import { requireCrmSession } from "../../../_lib/crm-session";
 
 export const dynamic = "force-dynamic";
 
+/**
+ * Ficha de abonado (solo lectura).
+ * Usa GET /v1/abonados/{id} + /saldo + /servicios (+ /estado-cuenta si se pide).
+ * No expone Api-Token / Api-Connect.
+ */
 export const GET = async (
   request: NextRequest,
   context: { params: Promise<{ abonadoId: string }> },
@@ -40,7 +45,10 @@ export const GET = async (
     }
     const status = error instanceof SaeApiError ? error.status : 502;
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : "No se pudo consultar el abonado" },
+      {
+        error:
+          error instanceof Error ? error.message : "No se pudo consultar el abonado",
+      },
       { status: status >= 400 && status < 600 ? status : 502 },
     );
   }

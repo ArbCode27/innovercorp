@@ -118,6 +118,7 @@ export type AgentClientSnapshot = {
   zone: string | null;
   account: string | null;
   wispro_id: string | null;
+  sae_abonado_id?: string | null;
   envoicing?: string | null;
 };
 
@@ -146,7 +147,9 @@ const buildIdentityBlock = async (input: {
     title: string;
   }>;
 }) => {
-  const linked = Boolean(input.client?.wispro_id);
+  const linked = Boolean(
+    input.client?.sae_abonado_id || input.client?.wispro_id,
+  );
   const billing = parseClientEnvoicing(input.client?.envoicing);
   const debtUsd =
     billing && Number.isFinite(billing.debt) ? billing.debt : null;
@@ -221,8 +224,8 @@ const buildIdentityBlock = async (input: {
     `- tasa_bcv_crm: ${bcvRateLabel}`,
     `- deuda_quote_rule: copia deuda_usd_crm y deuda_bs_crm tal cual. Prohibido convertir USD a Bs.`,
     `- service_suspended: ${serviceSuspended}`,
-    `- wispro_id: ${input.client?.wispro_id || "N/D"}`,
-    `- vinculado_wispro: ${linked ? "sí" : "no"}`,
+    `- sae_abonado_id: ${input.client?.sae_abonado_id || "N/D"}`,
+    `- vinculado_sae: ${linked ? "sí" : "no"}`,
     ticketLine,
     techLine,
   ]
@@ -259,7 +262,6 @@ const createAgentContext = (input: {
     allowedToolNames: input.allowedToolNames ?? null,
     officeHours: input.officeHours ?? null,
     wisproEmployee: input.wisproEmployee ?? null,
-    lastLookupByWisproId: new Map(),
     lastLookupCedula: null,
     linkedWisproId: identity.wisproId,
     linkedCedula: identity.cedula,

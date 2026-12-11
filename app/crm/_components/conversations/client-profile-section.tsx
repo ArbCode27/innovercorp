@@ -19,11 +19,9 @@ import { clientBillingOrigin } from "../../_lib/client-origin";
 interface ClientProfileSectionProps {
   client: Client;
   wisproSnapshot?: WisproCustomer | null;
-  onOpenWispro?: () => void;
-  onUnlinkWispro?: () => void;
-  isUnlinkingWispro?: boolean;
-  onCreatePaymentPromise?: () => void;
-  isCreatingPaymentPromise?: boolean;
+  onOpenSaeLink?: () => void;
+  onUnlinkSae?: () => void;
+  isUnlinkingSae?: boolean;
 }
 
 const fieldClass = "space-y-1";
@@ -46,12 +44,10 @@ const ProfileField = ({
 export const ClientProfileSection = ({
   client,
   wisproSnapshot,
-  onOpenWispro,
-  onUnlinkWispro,
-  isUnlinkingWispro = false,
-  onCreatePaymentPromise,
-  isCreatingPaymentPromise = false,
-  }: ClientProfileSectionProps) => {
+  onOpenSaeLink,
+  onUnlinkSae,
+  isUnlinkingSae = false,
+}: ClientProfileSectionProps) => {
   const locationLabel = wisproSnapshot
     ? [wisproSnapshot.city, wisproSnapshot.state].filter(Boolean).join(", ")
     : null;
@@ -61,6 +57,8 @@ export const ClientProfileSection = ({
     planName: envoicingData?.planName,
     clientPlan: client.plan,
   });
+  const origin = clientBillingOrigin(client);
+  const isLinked = origin !== "sin_ficha";
   const saeCedula = digitsOnly(
     (client as Client & { cedula?: string | null }).cedula ||
       wisproSnapshot?.national_identification_number ||
@@ -85,38 +83,38 @@ export const ClientProfileSection = ({
             </p>
             <ClientOriginBadge client={client} />
           </div>
-          {client.wispro_id ? (
+          {isLinked ? (
             <div className="mt-1 flex flex-wrap items-center gap-1.5">
-              {onOpenWispro ? (
+              {onOpenSaeLink ? (
                 <Button
                   type="button"
                   variant="secondary"
                   size="sm"
                   className="h-7 px-2 text-[11px]"
-                  onClick={onOpenWispro}>
+                  onClick={onOpenSaeLink}>
                   Cambiar vinculación
                 </Button>
               ) : null}
-              {onUnlinkWispro ? (
+              {onUnlinkSae ? (
                 <Button
                   type="button"
                   variant="ghost"
                   size="sm"
                   className="h-7 px-2 text-[11px] text-rose-600 hover:text-rose-700 dark:text-rose-300"
-                  disabled={isUnlinkingWispro}
-                  onClick={onUnlinkWispro}>
-                  {isUnlinkingWispro ? "Desvinculando..." : "Desvincular"}
+                  disabled={isUnlinkingSae}
+                  onClick={onUnlinkSae}>
+                  {isUnlinkingSae ? "Desvinculando..." : "Desvincular"}
                 </Button>
               ) : null}
             </div>
-          ) : onOpenWispro && clientBillingOrigin(client) === "sin_ficha" ? (
+          ) : onOpenSaeLink ? (
             <Button
               type="button"
               variant="secondary"
               size="sm"
               className="mt-1 h-7 px-2 text-[11px]"
-              onClick={onOpenWispro}>
-              Vincular cliente
+              onClick={onOpenSaeLink}>
+              Vincular cliente SAE
             </Button>
           ) : null}
         </div>
@@ -126,6 +124,12 @@ export const ClientProfileSection = ({
         <ProfileField label="Cédula">
           <p className={`font-mono text-sm ${CRM_SURFACES.textSecondary}`}>
             {wisproSnapshot.national_identification_number}
+          </p>
+        </ProfileField>
+      ) : saeCedula ? (
+        <ProfileField label="Cédula">
+          <p className={`font-mono text-sm ${CRM_SURFACES.textSecondary}`}>
+            {saeCedula}
           </p>
         </ProfileField>
       ) : null}
@@ -191,26 +195,6 @@ export const ClientProfileSection = ({
       </ProfileField>
 
       <SaeChatProfile cedula={saeCedula} />
-
-      {client.wispro_id && onCreatePaymentPromise ? (
-        <div className="space-y-1.5 pt-1">
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            className="w-full"
-            disabled={isCreatingPaymentPromise}
-            onClick={onCreatePaymentPromise}
-            aria-label="Crear promesa de pago por 48 horas">
-            {isCreatingPaymentPromise
-              ? "Creando promesa..."
-              : "Crear promesa 48h"}
-          </Button>
-          <p className={`text-[11px] leading-snug ${CRM_SURFACES.textMuted}`}>
-            Solo si el servicio está suspendido. No se notifica por WhatsApp.
-          </p>
-        </div>
-      ) : null}
     </div>
   );
 };

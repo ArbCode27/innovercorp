@@ -5,8 +5,7 @@ import {
   mergeTechnicianDirectory,
   type TechnicianNameResolution,
 } from "./technician-name-match";
-import { toNamedEmployee, type NamedEmployee } from "./ticket-supervisor";
-import { listTechnicians } from "./wispro";
+import type { NamedEmployee } from "./ticket-supervisor";
 
 export const TECHNICIAN_DIRECTORY_TTL_MS = 5 * 60 * 1000;
 
@@ -45,16 +44,6 @@ const loadCrmTechnicianNames = async (
     .filter((item) => item.id && item.name);
 };
 
-const loadWisproCatalog = async (): Promise<NamedEmployee[]> => {
-  try {
-    const catalog = await listTechnicians();
-    return catalog.map(toNamedEmployee);
-  } catch (error) {
-    console.warn("[SUPERVISOR] technician_catalog_failed", error);
-    return [];
-  }
-};
-
 export const getTechnicianDirectory = async (
   supabase: SupabaseClient,
   input?: { forceRefresh?: boolean },
@@ -67,8 +56,7 @@ export const getTechnicianDirectory = async (
     return directoryCache.employees;
   }
 
-  const [catalog, local, fromCasos] = await Promise.all([
-    loadWisproCatalog(),
+  const [local, fromCasos] = await Promise.all([
     loadCrmTechnicianNames(supabase),
     listAssignedEmployees(supabase).catch((error) => {
       console.warn("[TECHNICIAN_DIRECTORY] casos_failed", error);
@@ -76,7 +64,7 @@ export const getTechnicianDirectory = async (
     }),
   ]);
 
-  const employees = mergeTechnicianDirectory([catalog, local, fromCasos]);
+  const employees = mergeTechnicianDirectory([local, fromCasos]);
   directoryCache = {
     expiresAt: Date.now() + TECHNICIAN_DIRECTORY_TTL_MS,
     employees,

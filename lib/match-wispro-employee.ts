@@ -7,12 +7,7 @@ import {
 } from "./crm-wispro-casos";
 import { documentDigits, phoneLast10 } from "./phone-match";
 import { pickWisproEmployeeFromCatalog } from "./pick-wispro-employee";
-import {
-  isTicketSupervisorEmployee,
-  ticketSupervisorIds,
-} from "./ticket-supervisor";
-import { listTechnicians } from "./wispro";
-import type { WisproEmployee } from "./wispro-types";
+import { isTicketSupervisorEmployee } from "./ticket-supervisor";
 
 export type MatchedWisproEmployee = {
   id: string;
@@ -24,25 +19,6 @@ export type MatchedWisproEmployee = {
 };
 
 export { pickWisproEmployeeFromCatalog };
-
-const toMatched = (
-  employee: Pick<
-    WisproEmployee,
-    | "id"
-    | "name"
-    | "phone"
-    | "phone_mobile"
-    | "national_identification_number"
-    | "public_id"
-  >,
-): MatchedWisproEmployee =>
-  annotateEmployeeRole({
-    id: employee.id,
-    name: employee.name,
-    phone: employee.phone_mobile || employee.phone,
-    document: employee.national_identification_number,
-    publicId: employee.public_id,
-  });
 
 export const annotateEmployeeRole = (
   employee: MatchedWisproEmployee,
@@ -56,21 +32,7 @@ export const annotateEmployeeRole = (
 
 export const enrichEmployeeSupervisorRole = async (
   employee: MatchedWisproEmployee,
-): Promise<MatchedWisproEmployee> => {
-  const annotated = annotateEmployeeRole(employee);
-  if (annotated.isSupervisor || annotated.publicId != null) return annotated;
-  if (!ticketSupervisorIds().size) {
-    return annotated;
-  }
-  try {
-    const all = await listTechnicians({ includeAll: true });
-    const live = all.find((item) => item.id === employee.id);
-    if (live) return toMatched(live);
-  } catch (error) {
-    console.warn("[WISPRO] supervisor_role_enrich_failed", error);
-  }
-  return annotated;
-};
+): Promise<MatchedWisproEmployee> => annotateEmployeeRole(employee);
 
 export const matchWisproEmployee = async (
   supabase: SupabaseClient,
@@ -88,30 +50,6 @@ export const matchWisproEmployee = async (
       phone: local.whatsappPhone || local.phone,
       document: local.documentLast4,
     });
-  }
-
-  try {
-    const employees = await listTechnicians();
-    const live = pickWisproEmployeeFromCatalog(employees, {
-      phone: input.phone,
-      document,
-    });
-    if (live) return toMatched(live);
-  } catch (error) {
-    console.warn("[WISPRO] employee_match_catalog_failed", error);
-  }
-
-  try {
-    const all = await listTechnicians({ includeAll: true });
-    const live = pickWisproEmployeeFromCatalog(all, {
-      phone: input.phone,
-      document,
-    });
-    if (live && isTicketSupervisorEmployee({ ...live, phone: input.phone })) {
-      return toMatched(live);
-    }
-  } catch (error) {
-    console.warn("[WISPRO] supervisor_match_catalog_failed", error);
   }
 
   if (document) {

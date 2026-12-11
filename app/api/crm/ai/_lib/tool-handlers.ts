@@ -1,7 +1,4 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { associateWisproClient } from "@/app/crm/_lib/wispro-associate";
-import type { WisproSearchResult } from "@/app/crm/_lib/types";
-import { WisproApiError } from "@/app/api/crm/_lib/wispro-api";
 import { identifySaeClientByCedula } from "@/lib/sae/identify";
 import { readSaePaymentSnapshot } from "@/lib/sae/contract";
 import {
@@ -27,18 +24,16 @@ import {
   GET_CLIENT_TICKET_TOOL,
   GET_MY_TICKET_DETAIL_TOOL,
   GET_TECHNICIAN_ASSIGNED_TICKETS_TOOL,
-  LINK_WISPRO_TOOL,
   LIST_MY_PENDING_TICKETS_TOOL,
-  LOOKUP_WISPRO_TOOL,
+  LOOKUP_SAE_TOOL,
   SUBMIT_PAYMENT_RECEIPT_TOOL,
   escalateHumanArgsSchema,
   finalizeMyTicketArgsSchema,
   getClientTicketArgsSchema,
   getMyTicketDetailArgsSchema,
   getTechnicianAssignedTicketsArgsSchema,
-  linkWisproArgsSchema,
   listMyPendingTicketsArgsSchema,
-  lookupWisproArgsSchema,
+  lookupSaeArgsSchema,
   submitPaymentReceiptArgsSchema,
 } from "./ai-tools";
 import {
@@ -79,7 +74,6 @@ export type AgentRunContext = {
   allowedToolNames?: string[] | null;
   officeHours?: OfficeHoursSnapshot | null;
   wisproEmployee: MatchedWisproEmployee | null;
-  lastLookupByWisproId: Map<string, WisproSearchResult>;
   lastLookupCedula: string | null;
   linkedWisproId: string | null;
   linkedCedula: string | null;
@@ -143,39 +137,6 @@ const convertBsToUsd = (amountBs: number, rate: number) =>
 
 const normalizePhone = (value: string | null | undefined) =>
   String(value || "").replace(/\D/g, "");
-
-const summarizeMatch = async (result: WisproSearchResult) => {
-  const debtUsd = Number(result.invoicing.debt) || 0;
-  const fx = await enrichDebtWithBcv(debtUsd);
-
-  return {
-    wispro_id: result.customer.id,
-    name: result.customer.name,
-    cedula: result.customer.national_identification_number,
-    zone: result.customer.zone_name ?? null,
-    city: result.customer.city ?? null,
-    phone_mobile: result.customer.phone_mobile ?? null,
-    account_status: result.invoicing.accountStatus,
-    service_suspended: Boolean(result.invoicing.serviceSuspended),
-    contract_state: result.invoicing.contractState ?? null,
-    debt: debtUsd,
-    has_debt: result.invoicing.hasDebt,
-    debt_usd: fx.debt_usd,
-    debt_usd_formatted: fx.debt_usd_formatted,
-    debt_bs: fx.debt_bs,
-    debt_bs_formatted: fx.debt_bs_formatted,
-    bcv_rate: fx.ok ? fx.bcv_rate : null,
-    bcv_rate_display: fx.ok ? fx.bcv_rate_display : null,
-    bcv_usd: fx.ok ? fx.bcv_usd : null,
-    bcv_eur: fx.ok ? fx.bcv_eur : null,
-    bcv_as_of: fx.ok ? fx.bcv_as_of : null,
-    bcv_source: fx.ok ? fx.bcv_source : null,
-    bcv_error: fx.ok ? null : fx.bcv_error,
-    currency_hint: fx.ok
-      ? "Copia debt_bs_formatted, debt_usd_formatted y bcv_rate_display. No multipliques."
-      : fx.hint,
-  };
-};
 
 const resolvePhoneId = (ctx: AgentRunContext) => {
   const candidates = [ctx.customerPhone, ctx.whatsappId]
@@ -355,15 +316,6 @@ const looksLikeSupportReason = (reason: string) => {
 };
 
 const resolveQuoteDebtUsd = (ctx: AgentRunContext): number | null => {
-  const linked = ctx.linkedWisproId
-    ? ctx.lastLookupByWisproId.get(ctx.linkedWisproId)
-    : null;
-  const single =
-    ctx.lastLookupByWisproId.size === 1
-      ? [...ctx.lastLookupByWisproId.values()][0]
-      : null;
-  const fromLookup = Number((linked ?? single)?.invoicing.debt);
-  if (Number.isFinite(fromLookup) && fromLookup > 0) return fromLookup;
   if (ctx.linkedDebtUsd != null && Number.isFinite(ctx.linkedDebtUsd)) {
     return ctx.linkedDebtUsd;
   }
@@ -423,116 +375,6 @@ const handleGetBcvRate = async (
   }
 };
 
-const tryAssociateLookupMatch = async (
-  ctx: AgentRunContext,
-  match: WisproSearchResult,
-): Promise<{
-  linked: boolean;
-  skippedReason: string | null;
-  error: string | null;
-  clientId: number | null;
-  wisproId: string | null;
-  name: string | null;
-  zone: string | null;
-  account: string | null;
-}> => {
-  try {
-    const { data: conversation, error: conversationError } = await ctx.supabase
-      .from("conversations")
-      .select("id, client_id, customer_phone, status")
-      .eq("id", ctx.conversationId)
-      .maybeSingle();
-
-    if (conversationError) throw conversationError;
-
-    if (!conversation) {
-      return {
-        linked: false,
-        skippedReason: "conversation_not_found",
-        error: "Conversación no encontrada",
-        clientId: null,
-        wisproId: null,
-        name: null,
-        zone: null,
-        account: null,
-      };
-    }
-
-    if (conversation.status === "resuelto") {
-      return {
-        linked: false,
-        skippedReason: "conversation_resolved",
-        error: null,
-        clientId: null,
-        wisproId: null,
-        name: null,
-        zone: null,
-        account: null,
-      };
-    }
-
-    const client = await associateWisproClient(ctx.supabase, {
-      conversationId: ctx.conversationId,
-      customer: match.customer,
-      invoicing: match.invoicing,
-      existingClientId: conversation.client_id ?? ctx.clientId,
-      conversationPhone:
-        conversation.customer_phone ?? ctx.customerPhone ?? ctx.whatsappId,
-      whatsappId:
-        ctx.whatsappId ||
-        conversation.customer_phone ||
-        ctx.customerPhone,
-      waName: ctx.waName,
-    });
-
-    ctx.clientId = client.id;
-    ctx.linkedWisproId = client.wispro_id ?? match.customer.id;
-    ctx.linkedClientName = client.name;
-    ctx.linkedCedula =
-      match.customer.national_identification_number || ctx.linkedCedula;
-
-    console.log("[AI_TOOL] wispro_auto_link_ok", {
-      conversationId: ctx.conversationId,
-      runId: ctx.runId,
-      clientId: client.id,
-      wisproId: client.wispro_id ?? match.customer.id,
-      humanModeAllowed: true,
-    });
-
-    return {
-      linked: true,
-      skippedReason: null,
-      error: null,
-      clientId: client.id,
-      wisproId: client.wispro_id ?? match.customer.id,
-      name: client.name,
-      zone: client.zone,
-      account: client.account,
-    };
-  } catch (error) {
-    const message =
-      error instanceof Error ? error.message : "No se pudo vincular Wispro";
-
-    console.warn("[AI_TOOL] wispro_auto_link_soft_failed", {
-      conversationId: ctx.conversationId,
-      runId: ctx.runId,
-      wisproId: match.customer.id,
-      error: message,
-    });
-
-    return {
-      linked: false,
-      skippedReason: "associate_failed",
-      error: message,
-      clientId: null,
-      wisproId: match.customer.id,
-      name: null,
-      zone: null,
-      account: null,
-    };
-  }
-};
-
 const buildLookupHint = (input: {
   count: number;
   linked: boolean;
@@ -544,13 +386,13 @@ const buildLookupHint = (input: {
   }
 
   if (input.count > 1) {
-    return "Varios matches. Confirma nombre/zona y llama link_wispro_client con el wispro_id elegido antes del pago.";
+    return "Varios matches. Confirma nombre/zona con el cliente y vuelve a llamar lookup_sae_by_cedula con la cédula correcta antes del pago.";
   }
 
   if (!input.linked) {
     return input.linkError
-      ? `Lookup ok pero ESTE chat NO quedó vinculado (${input.linkError}). NO digas que ya identificaste la cuenta. Llama lookup_wispro_by_cedula otra vez. Si vuelve a fallar, informa el saldo y escalate_to_human porque la ficha del CRM no persistió.`
-      : "Un solo match. El sistema debió vincular este chat. Si linked=false, llama lookup_wispro_by_cedula otra vez; no asumas que la ficha ya está en el CRM.";
+      ? `Lookup ok pero ESTE chat NO quedó vinculado (${input.linkError}). NO digas que ya identificaste la cuenta. Llama lookup_sae_by_cedula otra vez. Si vuelve a fallar, informa el saldo y escalate_to_human porque la ficha del CRM no persistió.`
+      : "Un solo match. El sistema debió vincular este chat. Si linked=false, llama lookup_sae_by_cedula otra vez; no asumas que la ficha ya está en el CRM.";
   }
 
   if (input.serviceSuspended) {
@@ -564,10 +406,10 @@ const handleLookup = async (
   ctx: AgentRunContext,
   rawArgs: unknown,
 ): Promise<ToolHandlerResult> => {
-  const parsed = lookupWisproArgsSchema.safeParse(rawArgs);
+  const parsed = lookupSaeArgsSchema.safeParse(rawArgs);
   if (!parsed.success) {
     return {
-      name: LOOKUP_WISPRO_TOOL,
+      name: LOOKUP_SAE_TOOL,
       ok: false,
       response: {
         ok: false,
@@ -579,7 +421,7 @@ const handleLookup = async (
   try {
     if (ctx.wisproEmployee) {
       return {
-        name: LOOKUP_WISPRO_TOOL,
+        name: LOOKUP_SAE_TOOL,
         ok: true,
         response: {
           ok: true,
@@ -601,7 +443,7 @@ const handleLookup = async (
 
     if (!identified.ok || !identified.linked) {
       return {
-        name: LOOKUP_WISPRO_TOOL,
+        name: LOOKUP_SAE_TOOL,
         ok: false,
         response: {
           ok: false,
@@ -609,7 +451,12 @@ const handleLookup = async (
           count: 0,
           linked: false,
           error: identified.message,
-          hint: "Esa cédula no está en SAE. Si ya tienes el comprobante (monto, banco y referencia), llama submit_payment_receipt con la cédula: el sistema entrega el caso a un asesor. No digas que el pago quedó registrado. Si no hay comprobante, pide verificar la cédula.",
+          hint: buildLookupHint({
+            count: 0,
+            linked: false,
+            serviceSuspended: false,
+            linkError: identified.message,
+          }),
         },
       };
     }
@@ -618,9 +465,10 @@ const handleLookup = async (
     ctx.linkedCedula = identified.cedula;
     ctx.linkedClientName = identified.name;
     ctx.linkedDebtUsd = identified.debt;
+    ctx.lastLookupCedula = identified.cedula;
 
     return {
-      name: LOOKUP_WISPRO_TOOL,
+      name: LOOKUP_SAE_TOOL,
       ok: true,
       response: {
         ok: true,
@@ -644,14 +492,12 @@ const handleLookup = async (
 
   } catch (error) {
     const message =
-      error instanceof WisproApiError
+      error instanceof Error
         ? error.message
-        : error instanceof Error
-          ? error.message
-          : "Error al consultar Wispro";
+        : "Error al consultar SAE";
 
     return {
-      name: LOOKUP_WISPRO_TOOL,
+      name: LOOKUP_SAE_TOOL,
       ok: false,
       response: {
         ok: false,
@@ -661,34 +507,6 @@ const handleLookup = async (
     };
   }
 };
-
-const handleLink = async (
-  ctx: AgentRunContext,
-  rawArgs: unknown,
-): Promise<ToolHandlerResult> => {
-  const parsed = linkWisproArgsSchema.safeParse(rawArgs);
-  if (!parsed.success) {
-    return {
-      name: LINK_WISPRO_TOOL,
-      ok: false,
-      response: {
-        ok: false,
-        error: parsed.error.issues[0]?.message || "wispro_id inválido",
-      },
-    };
-  }
-
-  return {
-    name: LINK_WISPRO_TOOL,
-    ok: false,
-    response: {
-      ok: false,
-      error: "Wispro ya no está conectado. No vincules un abonado allí.",
-    },
-  };
-
-};
-
 
 const handleSubmitPaymentReceipt = async (
   ctx: AgentRunContext,
@@ -1731,14 +1549,11 @@ export const executeAgentTool = async (
   let result: ToolHandlerResult;
 
   switch (toolName) {
-    case LOOKUP_WISPRO_TOOL:
+    case LOOKUP_SAE_TOOL:
       result = await handleLookup(ctx, rawArgs);
       break;
     case GET_BCV_RATE_TOOL:
       result = await handleGetBcvRate(ctx);
-      break;
-    case LINK_WISPRO_TOOL:
-      result = await handleLink(ctx, rawArgs);
       break;
     case SUBMIT_PAYMENT_RECEIPT_TOOL:
       result = await handleSubmitPaymentReceipt(ctx, rawArgs);

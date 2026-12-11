@@ -9,7 +9,14 @@ import {
   type SaeChatProfile,
   type SaeCredentials,
 } from "./contract";
-import { SaeApiError, saeRequest, searchSaeAbonados } from "./http";
+import {
+  getSaeAbonado,
+  getSaeAbonadoEstadoCuenta,
+  getSaeAbonadoSaldo,
+  getSaeAbonadoServicios,
+  SaeApiError,
+  searchSaeAbonados,
+} from "./http";
 
 const settled = async <T>(promise: Promise<T>) => {
   try {
@@ -40,23 +47,31 @@ export const buildSaeChatProfile = async (
 
   const abonadoId = picked.contract.abonadoId || picked.contractId;
   const [detailResult, saldoResult, servicesResult] = await Promise.all([
-    settled(saeRequest(credentials, `/v1/abonados/${encodeURIComponent(abonadoId)}`)),
-    settled(saeRequest(credentials, `/v1/abonados/${encodeURIComponent(abonadoId)}/saldo`)),
-    settled(saeRequest(credentials, `/v1/abonados/${encodeURIComponent(abonadoId)}/servicios`)),
+    settled(getSaeAbonado(credentials, abonadoId)),
+    settled(getSaeAbonadoSaldo(credentials, abonadoId)),
+    settled(getSaeAbonadoServicios(credentials, abonadoId)),
   ]);
 
-  const detail = detailResult.ok ? readAbonado(detailResult.value && typeof detailResult.value === "object" && "data" in (detailResult.value as object)
-    ? (detailResult.value as { data: unknown }).data
-    : detailResult.value) : picked.contract;
+  const detail = detailResult.ok
+    ? readAbonado(detailResult.value.data)
+    : picked.contract;
   const source = detail.abonadoId ? detail : picked.contract;
-  const debt = saldoResult.ok ? readSaldoActual(saldoResult.value) : null;
-  const services = servicesResult.ok ? readSaeServices(servicesResult.value) : [];
+  const debt = saldoResult.ok
+    ? readSaldoActual({ data: saldoResult.value.data })
+    : null;
+  const services = servicesResult.ok
+    ? readSaeServices({ data: servicesResult.value.data })
+    : [];
 
   return {
     profile: {
       source: "sae",
       cedula: digits,
-      phone: source.telefonoMovil || source.telefono || picked.contract.telefonoMovil || picked.contract.telefono,
+      phone:
+        source.telefonoMovil ||
+        source.telefono ||
+        picked.contract.telefonoMovil ||
+        picked.contract.telefono,
       location: source.direccionServicio || picked.contract.direccionServicio,
       status: saeContractStatus(source.estado || picked.contract.estado),
       debt,
@@ -67,56 +82,44 @@ export const buildSaeChatProfile = async (
   };
 };
 
+/** Bundle de ficha abonado: detalle + saldo + servicios (+ estado-cuenta opcional). */
 export const loadSaeAbonadoBundle = async (
   credentials: SaeCredentials,
   abonadoId: string,
   includeEstadoCuenta: boolean,
 ) => {
-  const encoded = encodeURIComponent(abonadoId);
-  const requests = [
-    settled(saeRequest(credentials, `/v1/abonados/${encoded}`)),
-    settled(saeRequest(credentials, `/v1/abonados/${encoded}/saldo`)),
-    settled(saeRequest(credentials, `/v1/abonados/${encoded}/servicios`)),
-    includeEstadoCuenta
-      ? settled(
-          saeRequest(
-            credentials,
-            `/v1/abonados/${encoded}/estado-cuenta?limit=10`,
-          ),
-        )
-      : Promise.resolve({ ok: true as const, value: null }),
-  ] as const;
+  const [detalleRes, saldoRes, serviciosRes, estadoCuentaRes] =
+    await Promise.all([
+      getSaeAbonado(credentials, abonadoId).catch((error) => {
+        console.warn("[SAE_ABONADO] detalle_failed", error);
+        return null;
+      }),
+      getSaeAbonadoSaldo(credentials, abonadoId).catch((error) => {
+        console.warn("[SAE_ABONADO] saldo_failed", error);
+        return null;
+      }),
+      getSaeAbonadoServicios(credentials, abonadoId).catch((error) => {
+        console.warn("[SAE_ABONADO] servicios_failed", error);
+        return null;
+      }),
+      includeEstadoCuenta
+        ? getSaeAbonadoEstadoCuenta(credentials, abonadoId, { limit: 10 }).catch(
+            (error) => {
+              console.warn("[SAE_ABONADO] estado_cuenta_failed", error);
+              return null;
+            },
+          )
+        : Promise.resolve(null),
+    ]);
 
-  const [detail, saldo, servicios, estadoCuenta] = await Promise.all(requests);
-  if (!detail.ok && !saldo.ok) {
+  if (!detalleRes && !saldoRes) {
     throw new SaeApiError("No se encontró el abonado", 404);
   }
 
-  const detailData =
-    detail.ok && detail.value && typeof detail.value === "object" && "data" in (detail.value as object)
-      ? (detail.value as { data: unknown }).data
-      : detail.ok
-        ? detail.value
-        : null;
-  const saldoData =
-    saldo.ok && saldo.value && typeof saldo.value === "object" && "data" in (saldo.value as object)
-      ? (saldo.value as { data: unknown }).data
-      : saldo.ok
-        ? saldo.value
-        : null;
-  const serviciosData = servicios.ok ? readSaeServices(servicios.value) : [];
-  const estadoData = includeEstadoCuenta
-    ? estadoCuenta.ok
-      ? estadoCuenta.value && typeof estadoCuenta.value === "object" && "data" in (estadoCuenta.value as object)
-        ? (estadoCuenta.value as { data: unknown }).data
-        : estadoCuenta.value
-      : null
-    : null;
-
   return {
-    abonado: detailData,
-    saldo: saldoData,
-    servicios: serviciosData,
-    estado_cuenta: includeEstadoCuenta ? estadoData : null,
+    abonado: detalleRes?.data || null,
+    saldo: saldoRes?.data || null,
+    servicios: serviciosRes?.data || [],
+    estado_cuenta: includeEstadoCuenta ? estadoCuentaRes?.data || null : null,
   };
 };

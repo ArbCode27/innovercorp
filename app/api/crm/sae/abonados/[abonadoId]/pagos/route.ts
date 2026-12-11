@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { fetchSaeAbonadoCollection } from "@/lib/sae/http";
+import { getSaeAbonadoPagos, SaeApiError } from "@/lib/sae/http";
 import { loadSaeCredentials } from "@/lib/sae/store";
 import { requireCrmSession } from "../../../../_lib/crm-session";
 
 export const dynamic = "force-dynamic";
 
+/** `GET /v1/abonados/{abonadoId}/pagos` vía CRM. */
 export const GET = async (
   request: NextRequest,
   context: { params: Promise<{ abonadoId: string }> },
@@ -22,19 +23,37 @@ export const GET = async (
   }
 
   const search = new URL(request.url).searchParams;
+  const limitRaw = search.get("limit");
+  const limit = limitRaw ? Number(limitRaw) : undefined;
+  const incluirAnuladosRaw = search.get("incluirAnulados");
+  const incluirAnulados =
+    incluirAnuladosRaw === "true"
+      ? true
+      : incluirAnuladosRaw === "false"
+        ? false
+        : null;
+
   try {
-    const result = await fetchSaeAbonadoCollection(loaded.credentials, id, "pagos", {
+    const result = await getSaeAbonadoPagos(loaded.credentials, id, {
       fechaDesde: search.get("fechaDesde"),
       fechaHasta: search.get("fechaHasta"),
-      incluirAnulados: search.get("incluirAnulados"),
-      limit: search.get("limit"),
+      incluirAnulados,
+      limit: Number.isFinite(limit) ? limit : null,
       cursor: search.get("cursor"),
     });
-    return NextResponse.json({ success: true, ...result });
+    return NextResponse.json({
+      success: true,
+      data: result.data || [],
+      pagination: result.pagination || null,
+    });
   } catch (error) {
+    const status = error instanceof SaeApiError ? error.status : 502;
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : "No se pudieron leer los pagos" },
-      { status: 502 },
+      {
+        error:
+          error instanceof Error ? error.message : "No se pudieron leer los pagos",
+      },
+      { status: status >= 400 && status < 600 ? status : 502 },
     );
   }
 };

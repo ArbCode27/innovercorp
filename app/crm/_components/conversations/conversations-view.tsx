@@ -13,8 +13,8 @@ import type {
   Message,
   QuickReply,
   WisproCustomer,
-  WisproSearchResult,
 } from "../../_lib/types";
+import type { SaeLinkCandidate } from "../../_lib/sae-link-service";
 import { CRM_PANEL, CRM_SURFACES } from "../../_lib/crm-theme";
 import { ConversationFilters } from "./conversation-filters";
 import { ConversationList } from "./conversation-list";
@@ -72,9 +72,8 @@ interface ConversationsViewProps {
   onUpdateLabels: (labelIds: number[]) => Promise<void>;
   onQuickToggleLabel: (labelId: number) => Promise<void>;
   onAssignAgent: (conversationId: number, agentId: number) => Promise<void>;
-  onAssociateWispro: (result: WisproSearchResult) => Promise<void>;
-  onUnlinkWispro: () => Promise<void>;
-  onCreatePaymentPromise: () => Promise<void>;
+  onAssociateSae: (candidate: SaeLinkCandidate) => Promise<void>;
+  onUnlinkSae: () => Promise<void>;
   onCasoCreated?: () => void;
   onOpenSettingsView: (view: CrmView) => void;
 }
@@ -118,9 +117,8 @@ export const ConversationsView = ({
   onUpdateLabels,
   onQuickToggleLabel,
   onAssignAgent,
-  onAssociateWispro,
-  onUnlinkWispro,
-  onCreatePaymentPromise,
+  onAssociateSae,
+  onUnlinkSae,
   onCasoCreated,
   onOpenSettingsView,
 }: ConversationsViewProps) => {
@@ -198,9 +196,8 @@ export const ConversationsView = ({
           onUpdateLabels={onUpdateLabels}
           onQuickToggleLabel={onQuickToggleLabel}
           onAssignAgent={onAssignAgent}
-          onAssociateWispro={onAssociateWispro}
-          onUnlinkWispro={onUnlinkWispro}
-          onCreatePaymentPromise={onCreatePaymentPromise}
+          onAssociateSae={onAssociateSae}
+          onUnlinkSae={onUnlinkSae}
           onCasoCreated={onCasoCreated}
         />
       </div>

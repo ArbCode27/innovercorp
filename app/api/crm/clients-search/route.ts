@@ -18,13 +18,15 @@ export async function GET(request: NextRequest) {
     const supabase = getSupabaseAdmin();
     let requestQuery = supabase
       .from("clients")
-      .select("id, name, phone, cedula, wispro_id")
+      .select("id, name, phone, cedula, sae_abonado_id, wispro_id")
       .limit(20);
 
     if (id && /^\d+$/.test(id)) {
       requestQuery = requestQuery.eq("id", Number(id));
     } else if (id) {
-      requestQuery = requestQuery.eq("wispro_id", id);
+      requestQuery = requestQuery.or(
+        `sae_abonado_id.eq.${id},wispro_id.eq.${id}`,
+      );
     } else {
       const digits = digitsOnly(query);
       const pattern = `%${query.replace(/[%_]/g, "")}%`;
@@ -44,7 +46,7 @@ export async function GET(request: NextRequest) {
     }
 
     const clients: WisproClientHit[] = (data || []).map((row) => ({
-      id: String(row.wispro_id || row.id),
+      id: String(row.sae_abonado_id || row.wispro_id || row.id),
       name: String(row.name || "Cliente"),
       national_identification_number:
         digitsOnly(typeof row.cedula === "string" ? row.cedula : "") || null,

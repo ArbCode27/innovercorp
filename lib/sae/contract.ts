@@ -6,7 +6,11 @@ export type SaeCredentials = {
   apiToken: string;
   apiConnect: string;
   baseUrl: string;
+  testContractId?: string | null;
 };
+
+/** Alias del patrón Innover-Flow. */
+export type SaeConfig = SaeCredentials;
 
 export const SAE_STAGES = [
   "pendiente_contrato",
@@ -61,8 +65,11 @@ export const SAE_LEGACY_REPORTES_MESSAGE =
 export type SaeAbonadoListItem = {
   abonadoId: string | null;
   nroContrato: string | null;
+  nroCuentaPago: string | null;
   cedula: string | null;
+  /** Estado de contrato SAE (`estadoContrato` en API). */
   estado: string | null;
+  estadoContrato: string | null;
   nombreAbonado: string | null;
   franquiciaNombre: string | null;
   direccionServicio: string | null;
@@ -198,16 +205,27 @@ export const parseSaeSecret = (plaintext: string) => {
 
 export const readAbonado = (raw: unknown): SaeAbonadoListItem => {
   const row = asRecord(raw) || {};
+  const contacto = asRecord(row.datosContacto);
+  const estado =
+    textOrNull(row.estadoContrato) ||
+    textOrNull(row.estado) ||
+    null;
   return {
     abonadoId: textOrNull(row.abonadoId),
     nroContrato: textOrNull(row.nroContrato),
-    cedula: textOrNull(row.cedula),
-    estado: textOrNull(row.estado),
+    nroCuentaPago: textOrNull(row.nroCuentaPago),
+    cedula: digitsOnly(row.cedula) || textOrNull(row.cedula),
+    estado,
+    estadoContrato: estado,
     nombreAbonado: textOrNull(row.nombreAbonado),
-    franquiciaNombre: textOrNull(row.franquiciaNombre),
+    franquiciaNombre:
+      textOrNull(row.franquiciaNombre) ||
+      textOrNull(asRecord(row.franquicia)?.nombre),
     direccionServicio: textOrNull(row.direccionServicio),
-    telefono: textOrNull(row.telefono),
-    telefonoMovil: textOrNull(row.telefonoMovil),
+    telefono:
+      textOrNull(row.telefono) || textOrNull(contacto?.telefono),
+    telefonoMovil:
+      textOrNull(row.telefonoMovil) || textOrNull(contacto?.telefonoMovil),
   };
 };
 
@@ -611,11 +629,15 @@ export const keepAbonadoForFranchise = (
 };
 
 export const buildSaePlanLabel = (
-  servicios: Array<{ nombre?: string | null; estadoServicio?: string | null }>,
+  servicios: Array<{
+    nombre?: string | null;
+    nombreServicio?: string | null;
+    estadoServicio?: string | null;
+  }>,
 ) => {
   const named = servicios
     .map((service) => ({
-      nombre: String(service.nombre || "").trim(),
+      nombre: String(service.nombreServicio || service.nombre || "").trim(),
       estado: String(service.estadoServicio || "").trim().toLowerCase(),
     }))
     .filter((service) => service.nombre);
@@ -641,11 +663,57 @@ export const readSaeServices = (payload: unknown) => {
 
   return rows.map((raw) => {
     const row = asRecord(raw) || {};
+    const nombreServicio =
+      textOrNull(row.nombreServicio) || textOrNull(row.nombre) || "";
     return {
-      nombre: textOrNull(row.nombre),
-      estadoServicio: textOrNull(row.estadoServicio),
+      contratoServicioId: textOrNull(row.contratoServicioId) || "",
+      servicioId: textOrNull(row.servicioId) || "",
+      nombreServicio,
+      /** Compat con buildSaePlanLabel / perfiles previos. */
+      nombre: nombreServicio || null,
+      categoriaServicio: textOrNull(row.categoriaServicio) || undefined,
+      estadoServicio: textOrNull(row.estadoServicio) || "",
+      cantidad: Number(row.cantidad) || 0,
+      costo: Number(row.costo) || 0,
+      iva: Number(row.iva) || 0,
+      fechaAlta: textOrNull(row.fechaAlta) || undefined,
     };
   });
+};
+
+export const readSaeSaldo = (payload: unknown) => {
+  const root = asRecord(payload);
+  const data = asRecord(root?.data) || root;
+  if (!data) return null;
+  const ultimo = asRecord(data.ultimoPago);
+  return {
+    abonadoId: textOrNull(data.abonadoId) || "",
+    saldoActual:
+      typeof data.saldoActual === "number"
+        ? data.saldoActual
+        : Number(data.saldoActual) || 0,
+    suscripcion:
+      typeof data.suscripcion === "number"
+        ? data.suscripcion
+        : Number(data.suscripcion) || 0,
+    montoPendienteConciliar:
+      typeof data.montoPendienteConciliar === "number"
+        ? data.montoPendienteConciliar
+        : Number(data.montoPendienteConciliar) || 0,
+    fechaCorte: textOrNull(data.fechaCorte),
+    ultimoPago: ultimo
+      ? {
+          fecha: textOrNull(ultimo.fecha),
+          monto:
+            typeof ultimo.monto === "number"
+              ? ultimo.monto
+              : ultimo.monto == null
+                ? null
+                : Number(ultimo.monto) || null,
+          referencia: textOrNull(ultimo.referencia),
+        }
+      : null,
+  };
 };
 
 export const readSaldoActual = (payload: unknown): number | null => {

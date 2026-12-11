@@ -28,14 +28,41 @@ import {
 const abonado = (patch: Partial<SaeAbonadoListItem>): SaeAbonadoListItem => ({
   abonadoId: "a-1",
   nroContrato: "100",
+  nroCuentaPago: null,
   cedula: "12345678",
   estado: "Activo",
+  estadoContrato: "Activo",
   nombreAbonado: "Ana Pérez",
   franquiciaNombre: null,
   direccionServicio: null,
   telefono: null,
   telefonoMovil: null,
   ...patch,
+});
+
+describe("readAbonado", () => {
+  it("mapea estadoContrato y nroCuentaPago del API SAE", () => {
+    expect(
+      readAbonado({
+        abonadoId: "9",
+        nroContrato: "CU1",
+        nroCuentaPago: "7788",
+        cedula: "V-12.345.678",
+        estadoContrato: "Activo",
+        nombreAbonado: "Ana",
+        franquiciaNombre: "CUA",
+      }),
+    ).toMatchObject({
+      abonadoId: "9",
+      nroContrato: "CU1",
+      nroCuentaPago: "7788",
+      cedula: "12345678",
+      estado: "Activo",
+      estadoContrato: "Activo",
+      nombreAbonado: "Ana",
+      franquiciaNombre: "CUA",
+    });
+  });
 });
 
 describe("pickSaeContract", () => {
