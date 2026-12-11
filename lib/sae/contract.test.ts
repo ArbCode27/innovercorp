@@ -216,9 +216,8 @@ describe("pagos SAE", () => {
     ).toBe(10.25);
   });
 
-  it("el conciliado no envía teléfono", () => {
+  it("el body de conciliados no incluye teléfono", () => {
     const body = buildSaePaymentBody({
-      modo: "conciliados",
       id_contrato: "1",
       id_cuba: "2",
       monto: 10,
@@ -226,22 +225,12 @@ describe("pagos SAE", () => {
       fecha: "2026-11-30",
       observacion: null,
       cambio: "40",
-      telefono: "0414",
     });
 
     expect(body).not.toHaveProperty("telefono");
     expect(body.cambio).toBe("40");
-    expect(buildSaePaymentBody({ ...{
-      modo: "reportes" as const,
-      id_contrato: "1",
-      id_cuba: "2",
-      monto: 10,
-      referencia: "99",
-      fecha: "2026-11-30",
-      observacion: null,
-      cambio: null,
-      telefono: "0414",
-    } }).telefono).toBe("0414");
+    expect(body.id_contrato).toBe("1");
+    expect(body.id_cuba).toBe("2");
   });
 
   it("formatea la tasa de cambio para SAE", () => {

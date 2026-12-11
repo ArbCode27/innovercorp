@@ -12,7 +12,6 @@ describe("explainSaePaymentError", () => {
 
     const explained = explainSaePaymentError(
       "Esta transacción esta registrada en sistema.",
-      "conciliados",
     );
     expect(explained.code).toBe("already_registered");
     expect(explained.message).toMatch(/ya está registrada/i);
@@ -20,18 +19,15 @@ describe("explainSaePaymentError", () => {
   });
 
   it("explica cuenta, contrato y referencia", () => {
-    expect(explainSaePaymentError("id_cuba inválido", "conciliados").code).toBe("account");
-    expect(explainSaePaymentError("No existe el contrato", "conciliados").code).toBe(
-      "contract",
-    );
-    expect(explainSaePaymentError("Referencia duplicada", "reportes").code).toBe(
-      "reference",
-    );
+    expect(explainSaePaymentError("id_cuba inválido").code).toBe("account");
+    expect(explainSaePaymentError("No existe el contrato").code).toBe("contract");
+    expect(explainSaePaymentError("Referencia duplicada").code).toBe("reference");
   });
 
   it("conserva el mensaje original cuando no hay regla", () => {
-    const explained = explainSaePaymentError("Rechazo genérico XYZ", "conciliados");
+    const explained = explainSaePaymentError("Rechazo genérico XYZ");
     expect(explained.code).toBe("rejected");
     expect(explained.message).toContain("Rechazo genérico XYZ");
+    expect(explained.message).toMatch(/conciliar/i);
   });
 });

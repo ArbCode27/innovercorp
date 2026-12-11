@@ -338,7 +338,7 @@ export const prepareSaePaymentLocally = async (input: {
   };
 };
 
-/** Solo envía a SAE vía /v1/pagos/conciliados. No usa /v1/pagos/reportes. */
+/** Envía a SAE solo vía /v1/pagos/conciliados. */
 export const reconcilePaymentInSae = async (input: {
   supabase: SupabaseClient;
   organizationId: string;
@@ -429,7 +429,6 @@ export const reconcilePaymentInSae = async (input: {
   }
 
   const body = buildSaePaymentBody({
-    modo: "conciliados",
     id_contrato: contractId,
     id_cuba: account.id_cuba,
     monto,
@@ -437,7 +436,6 @@ export const reconcilePaymentInSae = async (input: {
     fecha,
     observacion: `Conciliado CRM #${payment.id.slice(0, 8)}`,
     cambio: cambioResolved.cambio,
-    telefono: null,
   });
 
   console.info("[SAE] conciliar_start", {
@@ -448,7 +446,7 @@ export const reconcilePaymentInSae = async (input: {
   });
 
   try {
-    const payload = await postSaePayment(input.credentials, "conciliados", body);
+    const payload = await postSaePayment(input.credentials, body);
     console.info("[SAE] conciliar_ok", {
       payment_id: payment.id,
       payload: body,
@@ -474,7 +472,7 @@ export const reconcilePaymentInSae = async (input: {
   } catch (error) {
     const raw =
       error instanceof Error ? error.message : "La facturación rechazó la conciliación";
-    const explained = explainSaePaymentError(raw, "conciliados");
+    const explained = explainSaePaymentError(raw);
     const saeError =
       error && typeof error === "object" && "status" in error
         ? (error as { status?: number; payload?: unknown; rawBody?: string | null })

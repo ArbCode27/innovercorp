@@ -1,5 +1,3 @@
-export type SaePaymentMode = "reportes" | "conciliados";
-
 export type SaePaymentErrorCode =
   | "already_registered"
   | "account"
@@ -40,7 +38,6 @@ export const isAlreadyRegisteredSaeError = (raw: string) => {
 
 export const explainSaePaymentError = (
   rawInput: string | null | undefined,
-  modo: SaePaymentMode,
 ): SaePaymentErrorExplanation => {
   const raw = String(rawInput || "").trim();
   const text = fold(raw);
@@ -48,10 +45,7 @@ export const explainSaePaymentError = (
   if (!raw) {
     return {
       code: "unknown",
-      message:
-        modo === "conciliados"
-          ? "No se pudo conciliar en SAE. La facturación no indicó el motivo."
-          : "No se pudo registrar en SAE. La facturación no indicó el motivo.",
+      message: "No se pudo conciliar en SAE. La facturación no indicó el motivo.",
       raw: "",
     };
   }
@@ -60,9 +54,7 @@ export const explainSaePaymentError = (
     return {
       code: "already_registered",
       message:
-        modo === "conciliados"
-          ? "SAE indica que la transacción ya está registrada. Revisa monto, fecha, cuenta o tasa de cambio (cambio) e intenta conciliar de nuevo."
-          : "Esta transacción ya está registrada en SAE.",
+        "SAE indica que la transacción ya está registrada. Revisa monto, fecha, cuenta o tasa de cambio (cambio) e intenta conciliar de nuevo.",
       raw,
     };
   }
@@ -145,10 +137,7 @@ export const explainSaePaymentError = (
 
   return {
     code: "rejected",
-    message:
-      modo === "conciliados"
-        ? `No se pudo conciliar en SAE: «${raw}».`
-        : `No se pudo registrar en SAE: «${raw}».`,
+    message: `No se pudo conciliar en SAE: «${raw}».`,
     raw,
   };
 };

@@ -734,8 +734,8 @@ export const readSaldoActual = (payload: unknown): number | null => {
   return null;
 };
 
+/** Payload para `POST /v1/pagos/conciliados` (único endpoint de pagos SAE desde el CRM). */
 export const buildSaePaymentBody = (input: {
-  modo: "reportes" | "conciliados";
   id_contrato: string;
   id_cuba: string;
   monto: number;
@@ -743,24 +743,15 @@ export const buildSaePaymentBody = (input: {
   fecha: string;
   observacion: string | null;
   cambio: string | null;
-  telefono: string | null;
-}) => {
-  const body: Record<string, string | number | null> = {
-    id_contrato: input.id_contrato,
-    id_cuba: input.id_cuba,
-    monto: input.monto,
-    referencia: input.referencia,
-    fecha: input.fecha,
-    observacion: input.observacion,
-    cambio: input.cambio,
-  };
-
-  if (input.modo === "reportes") {
-    body.telefono = input.telefono;
-  }
-
-  return body;
-};
+}) => ({
+  id_contrato: input.id_contrato,
+  id_cuba: input.id_cuba,
+  monto: input.monto,
+  referencia: input.referencia,
+  fecha: input.fecha,
+  observacion: input.observacion,
+  cambio: input.cambio,
+});
 
 export const validateSaeSearchInput = (input: {
   cedula?: string | null;

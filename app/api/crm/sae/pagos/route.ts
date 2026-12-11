@@ -10,14 +10,12 @@ export const dynamic = "force-dynamic";
 
 const paymentSchema = z.object({
   agent_id: z.coerce.number().int().positive().optional(),
-  modo: z.literal("conciliados").optional(),
   id_contrato: z.string().trim().min(1).max(80),
   id_cuba: z.string().trim().min(1).max(80),
   monto: z.union([z.number(), z.string()]),
   referencia: z.string().trim().min(1).max(80),
   fecha: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/),
   observacion: z.string().trim().max(500).nullable().optional(),
-  telefono: z.string().trim().max(30).nullable().optional(),
   cambio: z.union([z.number(), z.string()]).nullable().optional(),
 });
 
@@ -71,9 +69,7 @@ export const POST = async (request: NextRequest) => {
     );
   }
 
-  const modo = "conciliados" as const;
   const payload = buildSaePaymentBody({
-    modo,
     id_contrato: parsed.data.id_contrato,
     id_cuba: parsed.data.id_cuba,
     monto,
@@ -81,11 +77,10 @@ export const POST = async (request: NextRequest) => {
     fecha: parsed.data.fecha,
     observacion: parsed.data.observacion?.trim() || null,
     cambio: cambioResolved.cambio,
-    telefono: parsed.data.telefono?.trim() || null,
   });
 
   console.info("[SAE] pagos_proxy_request", {
-    modo,
+    path: "/v1/pagos/conciliados",
     id_contrato: payload.id_contrato,
     id_cuba: payload.id_cuba,
     monto: payload.monto,
@@ -96,7 +91,7 @@ export const POST = async (request: NextRequest) => {
   });
 
   try {
-    const response = await postSaePayment(loaded.credentials, modo, payload);
+    const response = await postSaePayment(loaded.credentials, payload);
     return NextResponse.json({
       success: true,
       data: readStoredResult(response),

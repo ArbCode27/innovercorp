@@ -378,14 +378,13 @@ export const fetchSaeAbonadoCollection = async (
   };
 };
 
+/** Solo `POST /v1/pagos/conciliados`. El registro del pago es del CRM, no de SAE. */
 export const postSaePayment = async (
   credentials: SaeHttpConfig,
-  modo: "reportes" | "conciliados",
   body: Record<string, unknown>,
 ) => {
-  const path = modo === "conciliados" ? "/v1/pagos/conciliados" : "/v1/pagos/reportes";
+  const path = "/v1/pagos/conciliados";
   console.info("[SAE] payment_request", {
-    modo,
     path,
     method: "POST",
     payload: body,
@@ -397,7 +396,6 @@ export const postSaePayment = async (
   });
   const record = asRecord(responsePayload);
   console.info("[SAE] payment_response", {
-    modo,
     path,
     success: record?.success ?? null,
     response: responsePayload,
@@ -406,7 +404,6 @@ export const postSaePayment = async (
   if (record && record.success === false) {
     const info = readRejectedInfo(responsePayload) || "La facturación rechazó el pago";
     console.warn("[SAE] payment_rejected", {
-      modo,
       path,
       payload: body,
       response: responsePayload,
