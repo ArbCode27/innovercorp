@@ -1,4 +1,9 @@
 import { asRecord, type SaeCredentials } from "./contract";
+import {
+  logSaePaymentResponse,
+  type SaePaymentLogContext,
+  type SaePaymentLogEntry,
+} from "./payment-log";
 import type {
   SaeAbonadoDetalle,
   SaeAbonadoListItem,
@@ -89,11 +94,17 @@ export const toSaeConfig = (
 export const saeRequest = async <T = unknown>(
   credentials: SaeHttpConfig,
   path: string,
-  init?: { method?: string; body?: unknown; timeoutMs?: number },
+  init?: {
+    method?: string;
+    body?: unknown;
+    timeoutMs?: number;
+    onResponse?: (info: { status: number; ok: boolean; durationMs: number; raw: string }) => void;
+  },
 ): Promise<T> => {
   const base = credentials.baseUrl.replace(/\/+$/, "");
   const url = `${base}${path.startsWith("/") ? path : `/${path}`}`;
   const method = init?.method || "GET";
+  const startedAt = Date.now();
 
   let response: Response;
   try {
@@ -121,6 +132,12 @@ export const saeRequest = async <T = unknown>(
   }
 
   const raw = await response.text();
+  init?.onResponse?.({
+    status: response.status,
+    ok: response.ok,
+    durationMs: Date.now() - startedAt,
+    raw,
+  });
   let payload: unknown = null;
   if (raw) {
     try {
@@ -382,35 +399,59 @@ export const fetchSaeAbonadoCollection = async (
 export const postSaePayment = async (
   credentials: SaeHttpConfig,
   body: Record<string, unknown>,
+  context: SaePaymentLogContext = {},
 ) => {
   const path = "/v1/pagos/conciliados";
-  console.info("[SAE] payment_request", {
-    path,
-    method: "POST",
-    payload: body,
-  });
+  const startedAt = Date.now();
+  let httpStatus: number | null = null;
+  let rawBody: string | null = null;
+  let durationMs: number | null = null;
 
-  const responsePayload = await saeRequest(credentials, path, {
-    method: "POST",
-    body,
-  });
+  const log = (
+    outcome: SaePaymentLogEntry["outcome"],
+    response: unknown,
+    message: string | null,
+  ) =>
+    logSaePaymentResponse({
+      ...context,
+      outcome,
+      path,
+      http_status: httpStatus,
+      duration_ms: durationMs ?? Date.now() - startedAt,
+      request: body,
+      response,
+      response_raw: rawBody,
+      message,
+    });
+
+  let responsePayload: unknown;
+  try {
+    responsePayload = await saeRequest(credentials, path, {
+      method: "POST",
+      body,
+      onResponse: (info) => {
+        httpStatus = info.status;
+        durationMs = info.durationMs;
+        rawBody = info.raw || null;
+      },
+    });
+  } catch (error) {
+    const apiError = error instanceof SaeApiError ? error : null;
+    log(
+      httpStatus === null ? "network_error" : "http_error",
+      apiError?.payload ?? null,
+      error instanceof Error ? error.message : "Error desconocido",
+    );
+    throw error;
+  }
+
   const record = asRecord(responsePayload);
-  console.info("[SAE] payment_response", {
-    path,
-    success: record?.success ?? null,
-    response: responsePayload,
-  });
-
   if (record && record.success === false) {
     const info = readRejectedInfo(responsePayload) || "La facturación rechazó el pago";
-    console.warn("[SAE] payment_rejected", {
-      path,
-      payload: body,
-      response: responsePayload,
-      message: info,
-    });
+    log("rejected", responsePayload, info);
     throw new SaeApiError(info, 422, responsePayload, null);
   }
 
+  log("accepted", responsePayload, null);
   return responsePayload;
 };

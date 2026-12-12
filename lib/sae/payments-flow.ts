@@ -446,7 +446,10 @@ export const reconcilePaymentInSae = async (input: {
   });
 
   try {
-    const payload = await postSaePayment(input.credentials, body);
+    const payload = await postSaePayment(input.credentials, body, {
+      payment_id: payment.id,
+      source: "payments_flow",
+    });
     console.info("[SAE] conciliar_ok", {
       payment_id: payment.id,
       payload: body,

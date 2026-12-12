@@ -91,7 +91,9 @@ export const POST = async (request: NextRequest) => {
   });
 
   try {
-    const response = await postSaePayment(loaded.credentials, payload);
+    const response = await postSaePayment(loaded.credentials, payload, {
+      source: "pagos_proxy",
+    });
     return NextResponse.json({
       success: true,
       data: readStoredResult(response),
