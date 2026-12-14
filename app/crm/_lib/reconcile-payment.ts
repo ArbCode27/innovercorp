@@ -119,3 +119,55 @@ export const postSaeReconcile = async (input: {
     alreadyInSae: Boolean(payload.already_in_sae),
   };
 };
+
+export type ApprovePaymentClientResult = {
+  payment: CrmPayment;
+  clientNotified: boolean;
+  notificationSkipped: string | null;
+};
+
+/** Aprueba en CRM (o reintenta el aviso si ya estaba aprobado) y envía la confirmación. */
+export const postApprovePayment = async (input: {
+  paymentId: string;
+  agentId: number;
+}): Promise<ApprovePaymentClientResult> => {
+  const response = await fetch("/api/crm/payments", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      id: input.paymentId,
+      action: "approve",
+      agent_id: input.agentId,
+    }),
+  });
+  const payload = (await response.json()) as {
+    ok?: boolean;
+    error?: string;
+    payment?: CrmPayment;
+    client_notified?: boolean;
+    notification_skipped?: string | null;
+  };
+
+  if (!response.ok || payload.ok === false || !payload.payment) {
+    throw new Error(payload.error || "No se pudo aprobar el pago");
+  }
+
+  return {
+    payment: payload.payment,
+    clientNotified: Boolean(payload.client_notified),
+    notificationSkipped: payload.notification_skipped || null,
+  };
+};
+
+export const paymentApprovalNoticeMessage = (
+  result: Pick<ApprovePaymentClientResult, "clientNotified" | "notificationSkipped">,
+) => {
+  if (result.clientNotified) return "Confirmación enviada al cliente";
+  if (result.notificationSkipped === "missing_phone") {
+    return "Aprobado. No hay teléfono de WhatsApp para avisar al cliente";
+  }
+  if (result.notificationSkipped === "notify_failed") {
+    return "Aprobado. No se pudo enviar la confirmación por WhatsApp";
+  }
+  return null;
+};

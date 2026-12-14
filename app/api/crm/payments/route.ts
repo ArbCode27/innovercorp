@@ -155,6 +155,7 @@ const resolvePaymentRecipientPhone = async (
   input: {
     conversationId: number | null;
     clientId: number | null;
+    phoneId?: string | null;
   },
 ) => {
   const knownPhones: string[] = [];
@@ -195,6 +196,10 @@ const resolvePaymentRecipientPhone = async (
     if (client?.phone) {
       knownPhones.push(normalizeWhatsAppPhone(client.phone));
     }
+  }
+
+  if (input.phoneId) {
+    knownPhones.push(normalizeWhatsAppPhone(input.phoneId));
   }
 
   const uniquePhones = [...new Set(knownPhones.filter(Boolean))];
@@ -252,8 +257,13 @@ const notifyClientPaymentApproved = async (
   const recipientPhone = await resolvePaymentRecipientPhone(supabase, {
     conversationId: input.conversationId,
     clientId: input.payment.client_id,
+    phoneId: input.payment.phone_id,
   });
   if (!recipientPhone) {
+    console.warn("[CRM_PAYMENTS] payment_approved_notice_skipped", {
+      paymentId: input.payment.id,
+      reason: "missing_phone",
+    });
     return { sent: false, skipped: "missing_phone" as const };
   }
 
@@ -321,6 +331,32 @@ const notifyClientPaymentApproved = async (
     .eq("id", input.payment.id);
 
   return { sent: true, skipped: null };
+};
+
+const deliverPaymentApprovedNotice = async (
+  supabase: ReturnType<typeof getServiceClient>,
+  input: {
+    payment: NonNullable<Awaited<ReturnType<typeof getCrmPaymentById>>>;
+    conversationId: number | null;
+  },
+) => {
+  try {
+    return await notifyClientPaymentApproved(supabase, input);
+  } catch (notificationError) {
+    const message =
+      notificationError instanceof Error
+        ? notificationError.message
+        : "No se pudo notificar por WhatsApp";
+    await patchPaymentReceiptMetadata(supabase, input.payment.id, {
+      payment_loaded_notification_error: message,
+      payment_loaded_notification_error_at: new Date().toISOString(),
+    });
+    console.warn("[CRM_PAYMENTS] payment_approved_notice_failed", {
+      paymentId: input.payment.id,
+      error: message,
+    });
+    return { sent: false, skipped: "notify_failed" as const };
+  }
 };
 
 const emptyToUndefined = (value: unknown) =>
@@ -549,11 +585,28 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
+    const isApprovalAction =
+      parsed.data.action === "approve" ||
+      parsed.data.action === "approve_manual";
     const canReview =
       currentPayment.status === "RECIBIDO" ||
       currentPayment.status === "EN_PROCESO" ||
       currentPayment.status === "ERROR";
     if (!canReview) {
+      if (currentPayment.status === "APROBADO" && isApprovalAction) {
+        const notice = await deliverPaymentApprovedNotice(supabase, {
+          payment: currentPayment,
+          conversationId: currentPayment.conversation_id,
+        });
+        return NextResponse.json({
+          ok: true,
+          payment: currentPayment,
+          already_approved: true,
+          client_notified: notice.sent,
+          notification_skipped: notice.skipped,
+        });
+      }
+
       return NextResponse.json(
         { error: "Este pago ya fue procesado" },
         { status: 409 },
@@ -620,26 +673,18 @@ export async function PATCH(req: NextRequest) {
         action: "approve",
       });
 
-      try {
-        await notifyClientPaymentApproved(supabase, {
-          payment: payment || currentPayment,
-          conversationId:
-            ownership.conversationId ?? currentPayment.conversation_id,
-        });
-      } catch (notificationError) {
-        await patchPaymentReceiptMetadata(supabase, currentPayment.id, {
-          payment_loaded_notification_error:
-            notificationError instanceof Error
-              ? notificationError.message
-              : "No se pudo notificar por WhatsApp",
-          payment_loaded_notification_error_at: new Date().toISOString(),
-        });
-      }
+      const notice = await deliverPaymentApprovedNotice(supabase, {
+        payment: payment || currentPayment,
+        conversationId:
+          ownership.conversationId ?? currentPayment.conversation_id,
+      });
 
       return NextResponse.json({
         ok: true,
         payment,
         manual: true,
+        client_notified: notice.sent,
+        notification_skipped: notice.skipped,
         conversation_id: ownership.conversationId,
         assigned: ownership.assigned,
         assigned_agent_id: ownership.agentId,

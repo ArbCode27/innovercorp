@@ -465,8 +465,9 @@ export const PaymentsTable = ({
                   </div>
                 </div>
                   <p className="text-xs text-amber-600 dark:text-amber-400">
-                  El pago queda aprobado solo en el CRM (sin envío a SAE ni
-                  mensaje al cliente). Para el flujo completo usa Aprobar.
+                  El pago queda aprobado en el CRM y se envía la confirmación
+                  al cliente por WhatsApp. No se concilia en SAE. Para conciliar
+                  y aprobar usa Aprobar.
                 </p>
               </div>
             </AlertDialogDescription>

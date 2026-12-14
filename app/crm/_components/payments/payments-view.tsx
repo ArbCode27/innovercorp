@@ -34,6 +34,8 @@ import type { StatementPreview } from "../../_lib/bank-statement";
 import {
   formatSaeReconcileErrorDetail,
   isPaymentReadyToReconcile,
+  paymentApprovalNoticeMessage,
+  postApprovePayment,
   postSaeReconcile,
   SaeReconcileClientError,
 } from "../../_lib/reconcile-payment";
@@ -430,6 +432,8 @@ export const PaymentsView = ({
         ok?: boolean;
         error?: string;
         payment?: CrmPayment;
+        client_notified?: boolean;
+        notification_skipped?: string | null;
         conversation_id?: number | null;
         assigned?: boolean;
         assigned_agent_id?: number | null;
@@ -501,15 +505,26 @@ export const PaymentsView = ({
         }
       }
 
+      if (
+        isApproval &&
+        !payload.client_notified &&
+        payload.notification_skipped &&
+        payload.notification_skipped !== "already_sent"
+      ) {
+        const notice = paymentApprovalNoticeMessage({
+          clientNotified: false,
+          notificationSkipped: payload.notification_skipped,
+        });
+        if (notice) toast.warning(notice);
+      }
+
       if (options?.quiet) return true;
 
-      if (action === "approve_manual") {
+      if (action === "approve_manual" || action === "approve") {
         toast.success(
-          `Pago de ${formatPaymentField(nextPayment.client_name)} aprobado en el CRM`,
-        );
-      } else if (action === "approve") {
-        toast.success(
-          `Pago de ${formatPaymentField(nextPayment.client_name)} aprobado`,
+          payload.client_notified
+            ? `Pago de ${formatPaymentField(nextPayment.client_name)} aprobado y confirmado al cliente`
+            : `Pago de ${formatPaymentField(nextPayment.client_name)} aprobado`,
         );
       } else {
         toast.success(
@@ -579,6 +594,7 @@ export const PaymentsView = ({
     }
 
     const succeeded = new Set<string>();
+    const knownPayments = new Map(payments.map((payment) => [payment.id, payment]));
     try {
       for (const job of jobs) {
         if (showProgress) {
@@ -590,14 +606,44 @@ export const PaymentsView = ({
             ),
           );
         }
+        let reconciledPayment: CrmPayment | null = null;
         try {
           const reconciled = await postSaeReconcile({
             paymentId: job.id,
             agentId: currentAgent.id,
             idCuba: job.idCuba,
           });
-          handleSaePaymentUpdated(reconciled.payment);
+          reconciledPayment = reconciled.payment;
+          const approved = await postApprovePayment({
+            paymentId: job.id,
+            agentId: currentAgent.id,
+          });
+          const previous = knownPayments.get(job.id);
+          const nextPayment: CrmPayment = {
+            ...(previous || reconciled.payment),
+            ...reconciled.payment,
+            ...approved.payment,
+            receipt_metadata:
+              approved.payment.receipt_metadata ||
+              reconciled.payment.receipt_metadata,
+          };
+          if (previous) {
+            applyLocalPaymentUpdate(previous, nextPayment);
+            const stage = readSaePaymentSnapshot(nextPayment.receipt_metadata).stage;
+            const hiddenByStatus = status !== "all" && nextPayment.status !== status;
+            const hiddenByStage = saeStage !== "all" && stage !== saeStage;
+            if (!hiddenByStatus && hiddenByStage) {
+              setPayments((current) =>
+                current.filter((payment) => payment.id !== nextPayment.id),
+              );
+              setTotal((count) => Math.max(0, count - 1));
+            }
+          } else {
+            handleSaePaymentUpdated(nextPayment);
+          }
+          knownPayments.set(job.id, nextPayment);
           succeeded.add(job.id);
+          const notice = paymentApprovalNoticeMessage(approved);
           if (showProgress) {
             setProgressItems((current) =>
               current.map((item) =>
@@ -605,23 +651,41 @@ export const PaymentsView = ({
                   ? {
                       ...item,
                       status: "ok",
-                      message: null,
+                      message: notice,
                       detail: null,
                     }
                   : item,
               ),
             );
+          } else if (approved.clientNotified) {
+            toast.success(
+              `Pago de ${formatPaymentField(job.clientName)} conciliado y confirmado al cliente`,
+            );
+          } else if (notice) {
+            toast.warning(`Pago de ${formatPaymentField(job.clientName)} conciliado y aprobado`, {
+              description: notice,
+            });
           } else {
-            toast.success(`Pago de ${formatPaymentField(job.clientName)} conciliado`);
+            toast.success(
+              `Pago de ${formatPaymentField(job.clientName)} conciliado y aprobado`,
+            );
           }
         } catch (reconcileError) {
-          const message =
-            reconcileError instanceof SaeReconcileClientError
+          if (reconciledPayment) {
+            handleSaePaymentUpdated(reconciledPayment);
+          }
+          const message = reconciledPayment
+            ? "Conciliado en SAE, pero no se pudo aprobar ni enviar la confirmación"
+            : reconcileError instanceof SaeReconcileClientError
               ? reconcileError.message
               : reconcileError instanceof Error
                 ? reconcileError.message
                 : "No se pudo conciliar en SAE";
-          const detail = formatSaeReconcileErrorDetail(reconcileError);
+          const detail = reconciledPayment
+            ? reconcileError instanceof Error
+              ? reconcileError.message
+              : message
+            : formatSaeReconcileErrorDetail(reconcileError);
           if (showProgress) {
             setProgressItems((current) =>
               current.map((item) =>
