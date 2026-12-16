@@ -9,9 +9,11 @@ import {
   type SaeChatProfile,
   type SaeCredentials,
 } from "./contract";
+import { buildBillingSnapshot, readInvoiceList, readSaldoBilling } from "./billing-snapshot";
 import {
   getSaeAbonado,
   getSaeAbonadoEstadoCuenta,
+  getSaeAbonadoFacturas,
   getSaeAbonadoSaldo,
   getSaeAbonadoServicios,
   SaeApiError,
@@ -46,19 +48,28 @@ export const buildSaeChatProfile = async (
   }
 
   const abonadoId = picked.contract.abonadoId || picked.contractId;
-  const [detailResult, saldoResult, servicesResult] = await Promise.all([
+  const [detailResult, saldoResult, servicesResult, facturasResult] = await Promise.all([
     settled(getSaeAbonado(credentials, abonadoId)),
     settled(getSaeAbonadoSaldo(credentials, abonadoId)),
     settled(getSaeAbonadoServicios(credentials, abonadoId)),
+    settled(getSaeAbonadoFacturas(credentials, abonadoId, { limit: 20 })),
   ]);
 
   const detail = detailResult.ok
     ? readAbonado(detailResult.value.data)
     : picked.contract;
   const source = detail.abonadoId ? detail : picked.contract;
-  const debt = saldoResult.ok
-    ? readSaldoActual({ data: saldoResult.value.data })
-    : null;
+  const saldo = saldoResult.ok ? readSaldoBilling(saldoResult.value) : null;
+  const invoices = facturasResult.ok ? readInvoiceList(facturasResult.value) : [];
+  const billing = buildBillingSnapshot({
+    saldoActual: saldo?.saldoActual ?? (saldoResult.ok ? readSaldoActual({ data: saldoResult.value.data }) : null),
+    montoPendienteConciliar: saldo?.montoPendienteConciliar ?? null,
+    categoryDebt: saldo?.categoryDebt ?? null,
+    contractStatus: source.estado || picked.contract.estado,
+    invoices,
+    invoicesConfirmed: facturasResult.ok,
+    abonadoId,
+  });
   const services = servicesResult.ok
     ? readSaeServices({ data: servicesResult.value.data })
     : [];
@@ -74,8 +85,9 @@ export const buildSaeChatProfile = async (
         picked.contract.telefono,
       location: source.direccionServicio || picked.contract.direccionServicio,
       status: saeContractStatus(source.estado || picked.contract.estado),
-      debt,
-      hasDebt: (debt || 0) > 0,
+      debt: billing.hasDebt ? billing.debt : billing.clear ? 0 : null,
+      hasDebt: billing.hasDebt,
+      balanceClear: billing.clear,
       plan: buildSaePlanLabel(services),
     },
     message: null,

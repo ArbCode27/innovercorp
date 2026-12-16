@@ -371,7 +371,7 @@ export const replyToConversationWithAi = async (
       const { data: clientRow, error: clientError } = await supabase
         .from("clients")
         .select(
-          "id, name, phone, whatsapp_id, wa_name, plan, zone, account, wispro_id, sae_abonado_id, envoicing",
+          "id, name, phone, whatsapp_id, wa_name, plan, zone, account, wispro_id, sae_abonado_id, cedula, envoicing",
         )
         .eq("id", conversation.client_id)
         .maybeSingle<AgentClientSnapshot>();
@@ -745,7 +745,7 @@ export const replyToConversationWithAi = async (
       const { data: linkedClient } = await supabase
         .from("clients")
         .select(
-          "id, name, phone, whatsapp_id, wa_name, plan, zone, account, wispro_id, sae_abonado_id, envoicing",
+          "id, name, phone, whatsapp_id, wa_name, plan, zone, account, wispro_id, sae_abonado_id, cedula, envoicing",
         )
         .eq("id", decision.clientId)
         .maybeSingle<AgentClientSnapshot>();
@@ -754,7 +754,7 @@ export const replyToConversationWithAi = async (
       const { data: refreshedClient } = await supabase
         .from("clients")
         .select(
-          "id, name, phone, whatsapp_id, wa_name, plan, zone, account, wispro_id, sae_abonado_id, envoicing",
+          "id, name, phone, whatsapp_id, wa_name, plan, zone, account, wispro_id, sae_abonado_id, cedula, envoicing",
         )
         .eq("id", client.id)
         .maybeSingle<AgentClientSnapshot>();

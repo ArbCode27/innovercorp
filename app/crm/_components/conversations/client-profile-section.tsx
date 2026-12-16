@@ -230,11 +230,15 @@ export const ClientProfileSection = ({
           }`}>
           {isLoadingSae && !saeProfile
             ? "Consultando SAE…"
-            : hasDebt && debtValue != null
+            : hasDebt && debtValue != null && Number(debtValue) > 0
               ? formatClientDebt(Number(debtValue) || 0)
-              : saeMessage && !saeProfile
-                ? saeMessage
-                : "Sin deuda"}
+              : hasDebt
+                ? "Factura pendiente"
+                : saeMessage && !saeProfile
+                  ? saeMessage
+                  : saeProfile && saeProfile.balanceClear === false
+                    ? "No confirmada"
+                    : "Sin deuda"}
         </p>
       </ProfileField>
 

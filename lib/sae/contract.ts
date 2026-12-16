@@ -108,6 +108,8 @@ export type SaeChatProfile = {
   status: "Activo" | "Suspendido" | "Inactivo" | null;
   debt: number | null;
   hasDebt: boolean;
+  /** False cuando el saldo no alcanza para afirmar que no hay factura pendiente. */
+  balanceClear?: boolean;
   plan: string | null;
 };
 

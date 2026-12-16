@@ -2,6 +2,12 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { identifySaeClientByCedula } from "@/lib/sae/identify";
 import { readSaePaymentSnapshot } from "@/lib/sae/contract";
 import {
+  billingToolHint,
+  quoteableDebtUsd,
+  refreshClientBillingFromSae,
+  unconfirmedBillingSnapshot,
+} from "@/lib/sae/billing-snapshot";
+import {
   applyCrmPaymentExtraction,
   intakeCrmReceipt,
 } from "@/app/api/crm/_lib/crm-payments";
@@ -378,11 +384,13 @@ const handleGetBcvRate = async (
 const buildLookupHint = (input: {
   count: number;
   linked: boolean;
+  created?: boolean;
   serviceSuspended: boolean;
   linkError: string | null;
+  billingHint: string | null;
 }) => {
   if (input.count === 0) {
-    return "No se encontró abonado. Pide verificar la cédula o RIF.";
+    return "No se encontró abonado. Si ya dijo qué necesita, llama escalate_to_human con ese resumen. Si no, pide verificar la cédula.";
   }
 
   if (input.count > 1) {
@@ -391,15 +399,19 @@ const buildLookupHint = (input: {
 
   if (!input.linked) {
     return input.linkError
-      ? `Lookup ok pero ESTE chat NO quedó vinculado (${input.linkError}). NO digas que ya identificaste la cuenta. Llama lookup_sae_by_cedula otra vez. Si vuelve a fallar, informa el saldo y escalate_to_human porque la ficha del CRM no persistió.`
+      ? `Lookup ok pero ESTE chat NO quedó vinculado (${input.linkError}). NO digas que ya identificaste la cuenta. Llama lookup_sae_by_cedula otra vez. Si vuelve a fallar, escalate_to_human porque la ficha del CRM no persistió.`
       : "Un solo match. El sistema debió vincular este chat. Si linked=false, llama lookup_sae_by_cedula otra vez; no asumas que la ficha ya está en el CRM.";
   }
 
+  const linkedNote = input.created
+    ? "Cliente creado en el CRM y asociado a este chat."
+    : "Cliente ya existente asociado a este chat. No crees otro.";
+  const billing = input.billingHint ? ` ${input.billingHint}` : "";
   if (input.serviceSuspended) {
-    return "Cliente vinculado. Servicio suspendido (service_suspended=true). Informa saldo, incentiva el pago y di que al registrar el comprobante se activa de forma inmediata. No menciones promesas internas.";
+    return `${linkedNote} Servicio suspendido (service_suspended=true).${billing} Di que al registrar el comprobante se activa de forma inmediata. No menciones promesas internas.`;
   }
 
-  return "Cliente vinculado automáticamente. Informa saldo con debt_usd_formatted y debt_bs_formatted. Si hay comprobante pendiente, llama submit_payment_receipt.";
+  return `${linkedNote}${billing} Si hay comprobante pendiente, llama submit_payment_receipt.`;
 };
 
 const handleLookup = async (
@@ -456,16 +468,35 @@ const handleLookup = async (
             linked: false,
             serviceSuspended: false,
             linkError: identified.message,
+            billingHint: null,
           }),
         },
       };
     }
 
+    let billing = unconfirmedBillingSnapshot();
+    if (identified.clientId) {
+      try {
+        billing = await refreshClientBillingFromSae(ctx.supabase, identified.clientId);
+      } catch (error) {
+        console.warn("[AI_AGENT] lookup_billing_refresh_failed", {
+          clientId: identified.clientId,
+          error: error instanceof Error ? error.message : "unknown_error",
+        });
+      }
+    }
+
+    const quotedDebt = quoteableDebtUsd(billing);
     ctx.clientId = identified.clientId;
     ctx.linkedCedula = identified.cedula;
     ctx.linkedClientName = identified.name;
-    ctx.linkedDebtUsd = identified.debt;
+    ctx.linkedDebtUsd = quotedDebt;
     ctx.lastLookupCedula = identified.cedula;
+
+    const fx =
+      quotedDebt != null && quotedDebt > 0 ? await enrichDebtWithBcv(quotedDebt) : null;
+    const serviceSuspended =
+      billing.serviceSuspended === true || identified.status === "Suspendido";
 
     return {
       name: LOOKUP_SAE_TOOL,
@@ -478,15 +509,25 @@ const handleLookup = async (
         created: identified.created,
         client_id: identified.clientId,
         name: identified.name,
-        account_status: identified.account,
+        account_status: billing.confirmed ? billing.account : null,
         service_status: identified.status,
+        service_suspended: serviceSuspended,
         zone: identified.zone,
         contracts: identified.contracts,
-        debt: identified.debt,
-        has_debt: identified.hasDebt,
-        hint: identified.created
-          ? "Cliente creado en el CRM y asociado a este chat. Confirma el nombre y el estado. Si hay comprobante, llama submit_payment_receipt."
-          : "Cliente ya existente asociado a este chat. No crees otro. Confirma el nombre y el estado. Si hay comprobante, llama submit_payment_receipt.",
+        facturacion_confirmada: billing.confirmed,
+        debt: quotedDebt,
+        has_debt: billing.confirmed ? billing.hasDebt : null,
+        factura_pendiente: billing.pendingInvoice,
+        debt_usd_formatted: fx?.debt_usd_formatted ?? null,
+        debt_bs_formatted: fx?.ok ? fx.debt_bs_formatted : null,
+        hint: buildLookupHint({
+          count: 1,
+          linked: true,
+          created: identified.created,
+          serviceSuspended,
+          linkError: null,
+          billingHint: billingToolHint(billing),
+        }),
       },
     };
 

@@ -1,6 +1,22 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { DEFAULT_AI_SYSTEM_PROMPT } from "@/app/crm/_lib/ai-default-prompt";
-import { parseClientEnvoicing, resolveLinkedClientIdentity } from "@/app/crm/_lib/client-profile-utils";
+import {
+  formatClientDebt,
+  parseClientEnvoicing,
+  resolveLinkedClientIdentity,
+} from "@/app/crm/_lib/client-profile-utils";
+import {
+  buildBillingIdentityLines,
+  isConversationStart,
+  quoteableDebtUsd,
+  readStoredBillingSnapshot,
+  refreshClientBillingFromSae,
+  serializeBillingEnvoicing,
+  shouldRefreshClientBilling,
+  unconfirmedBillingSnapshot,
+  type BillingSnapshot,
+} from "@/lib/sae/billing-snapshot";
+import { digitsOnly } from "@/lib/sae/contract";
 import { enrichDebtWithBcv } from "@/app/api/crm/_lib/dolarvzla-rate";
 import {
   DEFAULT_GROQ_FALLBACK_MODEL,
@@ -119,6 +135,7 @@ export type AgentClientSnapshot = {
   account: string | null;
   wispro_id: string | null;
   sae_abonado_id?: string | null;
+  cedula?: string | null;
   envoicing?: string | null;
 };
 
@@ -146,34 +163,64 @@ const buildIdentityBlock = async (input: {
     status: string;
     title: string;
   }>;
+  liveBilling?: {
+    recognized: boolean;
+    conversationStart: boolean;
+    snapshot: BillingSnapshot | null;
+  } | null;
 }) => {
   const linked = Boolean(
-    input.client?.sae_abonado_id || input.client?.wispro_id,
+    input.client?.sae_abonado_id || input.client?.cedula || input.client?.wispro_id,
   );
-  const billing = parseClientEnvoicing(input.client?.envoicing);
-  const debtUsd =
-    billing && Number.isFinite(billing.debt) ? billing.debt : null;
+  const profile = parseClientEnvoicing(input.client?.envoicing);
+  const live = input.liveBilling;
   let debtUsdLabel = "N/D";
   let debtBsLabel = "N/D";
   let bcvRateLabel = "N/D";
-  if (debtUsd != null) {
-    const fx = await enrichDebtWithBcv(debtUsd);
-    debtUsdLabel = fx.debt_usd_formatted;
-    if (fx.ok && fx.debt_bs_formatted && fx.bcv_rate_display) {
-      debtBsLabel = fx.debt_bs_formatted;
-      bcvRateLabel = fx.bcv_rate_display;
-    }
-  }
-  const serviceSuspended =
-    typeof billing?.serviceSuspended === "boolean"
-      ? billing.serviceSuspended
+  let accountLabel = input.client?.account || "N/D";
+  let serviceSuspended =
+    typeof profile?.serviceSuspended === "boolean"
+      ? profile.serviceSuspended
         ? "sí"
         : "no"
       : "N/D";
-  const pppProfile = billing?.pppProfile?.trim() || "N/D";
+  let billingLines: string[] | null = null;
+
+  if (live) {
+    const amount = quoteableDebtUsd(live.snapshot);
+    if (amount != null && amount > 0) {
+      const fx = await enrichDebtWithBcv(amount);
+      debtUsdLabel = fx.debt_usd_formatted;
+      if (fx.ok && fx.debt_bs_formatted && fx.bcv_rate_display) {
+        debtBsLabel = fx.debt_bs_formatted;
+        bcvRateLabel = fx.bcv_rate_display;
+      }
+    } else if (amount === 0) {
+      debtUsdLabel = formatClientDebt(0);
+    }
+    billingLines = buildBillingIdentityLines({
+      recognized: live.recognized,
+      conversationStart: live.conversationStart,
+      snapshot: live.snapshot,
+      debtUsdLabel,
+      debtBsLabel,
+      bcvRateLabel,
+    });
+  } else {
+    const debtUsd = profile && Number.isFinite(profile.debt) ? profile.debt : null;
+    if (debtUsd != null) {
+      const fx = await enrichDebtWithBcv(debtUsd);
+      debtUsdLabel = fx.debt_usd_formatted;
+      if (fx.ok && fx.debt_bs_formatted && fx.bcv_rate_display) {
+        debtBsLabel = fx.debt_bs_formatted;
+        bcvRateLabel = fx.bcv_rate_display;
+      }
+    }
+  }
+  const pppProfile = profile?.pppProfile?.trim() || "N/D";
   const planName =
-    billing?.pppProfile?.trim() ||
-    billing?.planName?.trim() ||
+    profile?.pppProfile?.trim() ||
+    profile?.planName?.trim() ||
     input.client?.plan?.trim() ||
     "N/D";
 
@@ -218,14 +265,16 @@ const buildIdentityBlock = async (input: {
     `- plan: ${planName}`,
     `- perfil_ppp: ${pppProfile}`,
     `- zona: ${input.client?.zone || "N/D"}`,
-    `- estado_cuenta_crm: ${input.client?.account || "N/D"}`,
-    `- deuda_usd_crm: ${debtUsdLabel}`,
-    `- deuda_bs_crm: ${debtBsLabel}`,
-    `- tasa_bcv_crm: ${bcvRateLabel}`,
-    `- deuda_quote_rule: copia deuda_usd_crm y deuda_bs_crm tal cual. Prohibido convertir USD a Bs.`,
-    `- service_suspended: ${serviceSuspended}`,
+    ...(billingLines || [
+      `- estado_cuenta_crm: ${accountLabel}`,
+      `- deuda_usd_crm: ${debtUsdLabel}`,
+      `- deuda_bs_crm: ${debtBsLabel}`,
+      `- tasa_bcv_crm: ${bcvRateLabel}`,
+      `- deuda_quote_rule: copia deuda_usd_crm y deuda_bs_crm tal cual. Prohibido convertir USD a Bs.`,
+      `- service_suspended: ${serviceSuspended}`,
+    ]),
     `- sae_abonado_id: ${input.client?.sae_abonado_id || "N/D"}`,
-    `- vinculado_sae: ${linked ? "sí" : "no"}`,
+    `- vinculado_sae: ${live ? (live.recognized ? "sí" : "no") : linked ? "sí" : "no"}`,
     ticketLine,
     techLine,
   ]
@@ -246,6 +295,7 @@ const createAgentContext = (input: {
   officeHours?: OfficeHoursSnapshot | null;
   wisproEmployee?: MatchedWisproEmployee | null;
   onBeforeLongRunningWork?: () => void;
+  quotedDebtUsd?: number | null;
 }): AgentRunContext => {
   const identity = resolveLinkedClientIdentity(input.client);
   return {
@@ -266,10 +316,13 @@ const createAgentContext = (input: {
     linkedWisproId: identity.wisproId,
     linkedCedula: identity.cedula,
     linkedClientName: identity.name || input.client?.name || input.client?.wa_name || null,
-    linkedDebtUsd: (() => {
-      const billing = parseClientEnvoicing(input.client?.envoicing);
-      return billing && Number.isFinite(billing.debt) ? billing.debt : null;
-    })(),
+    linkedDebtUsd:
+      input.quotedDebtUsd !== undefined
+        ? input.quotedDebtUsd
+        : (() => {
+            const billing = parseClientEnvoicing(input.client?.envoicing);
+            return billing && Number.isFinite(billing.debt) ? billing.debt : null;
+          })(),
     escalated: false,
     escalateReason: null,
     escalateMessage: null,
@@ -887,6 +940,65 @@ export const runAiAgent = async (input: {
     console.warn(`${LOG_PREFIX} ticket_identity_failed`, error);
   }
 
+  let client = input.client;
+  let liveBilling: {
+    recognized: boolean;
+    conversationStart: boolean;
+    snapshot: BillingSnapshot | null;
+  } | null = null;
+
+  if (!employee) {
+    const recognized = Boolean(
+      String(client?.sae_abonado_id || "").trim() || digitsOnly(client?.cedula),
+    );
+    const conversationStart = isConversationStart(input.messages);
+    let snapshot: BillingSnapshot | null = null;
+
+    if (recognized && client?.id) {
+      const stored = readStoredBillingSnapshot(client.envoicing);
+      if (
+        shouldRefreshClientBilling({
+          messages: input.messages,
+          calculatedAt: stored?.calculatedAt,
+        })
+      ) {
+        try {
+          snapshot = await refreshClientBillingFromSae(input.supabase, client.id);
+        } catch (error) {
+          console.warn(`${LOG_PREFIX} billing_refresh_failed`, {
+            conversationId: input.conversationId,
+            clientId: client.id,
+            error: error instanceof Error ? error.message : "unknown_error",
+          });
+          snapshot = unconfirmedBillingSnapshot();
+        }
+
+        if (snapshot.confirmed) {
+          client = {
+            ...client,
+            account: snapshot.account ?? client.account,
+            sae_abonado_id: snapshot.abonadoId || client.sae_abonado_id,
+            envoicing: serializeBillingEnvoicing(client.envoicing, snapshot),
+          };
+        }
+      } else {
+        snapshot = stored;
+      }
+
+      console.log(`${LOG_PREFIX} billing_snapshot`, {
+        conversationId: input.conversationId,
+        clientId: client.id,
+        conversationStart,
+        confirmed: Boolean(snapshot?.confirmed),
+        hasDebt: Boolean(snapshot?.hasDebt),
+        clear: Boolean(snapshot?.clear),
+        pendingInvoice: snapshot?.pendingInvoice?.numero ?? null,
+      });
+    }
+
+    liveBilling = { recognized, conversationStart, snapshot };
+  }
+
   const systemPrompt = [
     input.businessPrompt?.trim() || DEFAULT_AI_SYSTEM_PROMPT,
     "",
@@ -905,11 +1017,12 @@ export const runAiAgent = async (input: {
     await buildIdentityBlock({
       conversationId: input.conversationId,
       customerPhone: input.customerPhone,
-      client: input.client,
+      client,
       employee,
       pendingCount,
       pendingQueue,
       clientTickets,
+      liveBilling,
     }),
   ]
     .filter((block): block is string => block !== null)
@@ -946,7 +1059,7 @@ export const runAiAgent = async (input: {
       supabase: input.supabase,
       conversationId: input.conversationId,
       customerPhone: input.customerPhone,
-      client: input.client,
+      client,
       runId,
       triggerMessageId: input.triggerMessageId,
       paymentRequestedByAgentId: input.paymentRequestedByAgentId,
@@ -955,6 +1068,7 @@ export const runAiAgent = async (input: {
       officeHours,
       wisproEmployee: employee,
       onBeforeLongRunningWork: input.onBeforeLongRunningWork,
+      quotedDebtUsd: employee ? undefined : quoteableDebtUsd(liveBilling?.snapshot ?? null),
     });
 
     const degraded = Boolean(options?.degraded);
