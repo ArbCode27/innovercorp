@@ -5,8 +5,10 @@ import { asRecord, readSaeSaldo } from "@/lib/sae/contract";
 import { getSaeAbonadoSaldo } from "@/lib/sae/http";
 import { loadSaeCredentials } from "@/lib/sae/store";
 import {
+  canDisablePaymentPromise,
   coverageFromPayment,
   PROMISE_DURATION_MS,
+  PROMISE_REASON_LABELS,
   type PaymentPromiseNotice,
 } from "./coverage";
 import { listClientOnus } from "./onus";
@@ -401,6 +403,118 @@ export type PaymentPromiseListItem = {
   starts_at: string;
   expires_at: string;
   skip_reason: string | null;
+};
+
+const loadOrganizationPromise = async (
+  supabase: SupabaseClient,
+  organizationId: string,
+  promiseId: string,
+) => {
+  const { data: row, error } = await supabase
+    .from("payment_promises")
+    .select("*")
+    .eq("id", promiseId)
+    .eq("organization_id", organizationId)
+    .maybeSingle<PromiseRow>();
+  if (error) throw new Error(error.message);
+  if (!row) throw new Error("La promesa no existe");
+  return row;
+};
+
+const resolvePromiseOnuIds = async (
+  supabase: SupabaseClient,
+  organizationId: string,
+  row: PromiseRow,
+) => {
+  const stored = (row.onu_external_ids || []).filter(Boolean);
+  if (stored.length) return stored;
+  const onus = await listClientOnus(supabase, organizationId, row.client_id);
+  return onus.map((onu) => onu.onu_external_id);
+};
+
+const disablePromiseOnus = async (
+  supabase: SupabaseClient,
+  input: { organizationId: string; row: PromiseRow; requestedBy: number | null },
+) => {
+  const onuIds = await resolvePromiseOnuIds(supabase, input.organizationId, input.row);
+  if (onuIds.length === 0) {
+    return { onuDisabled: false, taskId: null as string | null, onuIds };
+  }
+
+  const queued = await enqueueOnuAction(supabase, {
+    organizationId: input.organizationId,
+    action: "disable",
+    externalIds: onuIds,
+    clientIdByOnu: new Map(onuIds.map((id) => [id, input.row.client_id] as const)),
+    source: "manual",
+    requestedBy: input.requestedBy,
+  });
+
+  if (!queued.ok) {
+    const reason = queued.reason || "";
+    const message =
+      reason === "onu_enable_failed"
+        ? "No se pudo inhabilitar la ONU"
+        : PROMISE_REASON_LABELS[reason] || "No se pudo inhabilitar la ONU";
+    throw new Error(message);
+  }
+
+  return { onuDisabled: true, taskId: queued.taskId, onuIds };
+};
+
+export const disablePaymentPromise = async (
+  supabase: SupabaseClient,
+  input: { organizationId: string; promiseId: string; requestedBy: number | null },
+) => {
+  const row = await loadOrganizationPromise(supabase, input.organizationId, input.promiseId);
+  if (!canDisablePaymentPromise(row.status)) {
+    throw new Error("Esta promesa no tiene el servicio habilitado");
+  }
+
+  const cut = await disablePromiseOnus(supabase, {
+    organizationId: input.organizationId,
+    row,
+    requestedBy: input.requestedBy,
+  });
+
+  const { error } = await supabase
+    .from("payment_promises")
+    .update({
+      status: "cancelled",
+      smartolt_disable_task_id: cut.taskId,
+      skip_reason: cut.onuDisabled ? null : "sin_onu",
+      onu_external_ids: cut.onuIds,
+    })
+    .eq("id", row.id)
+    .eq("organization_id", input.organizationId);
+  if (error) throw new Error(error.message);
+
+  return { id: row.id, status: "cancelled" as const, onuDisabled: cut.onuDisabled };
+};
+
+export const deletePaymentPromise = async (
+  supabase: SupabaseClient,
+  input: { organizationId: string; promiseId: string; requestedBy: number | null },
+) => {
+  const row = await loadOrganizationPromise(supabase, input.organizationId, input.promiseId);
+  let onuDisabled = false;
+  if (canDisablePaymentPromise(row.status)) {
+    const cut = await disablePromiseOnus(supabase, {
+      organizationId: input.organizationId,
+      row,
+      requestedBy: input.requestedBy,
+    });
+    onuDisabled = cut.onuDisabled;
+  }
+
+  const { error } = await supabase
+    .from("payment_promises")
+    .delete()
+    .eq("id", row.id)
+    .eq("organization_id", input.organizationId);
+  if (error) throw new Error(error.message || "No se pudo eliminar la promesa");
+
+  return { id: row.id, onuDisabled };
 };
 
 export const listPaymentPromises = async (

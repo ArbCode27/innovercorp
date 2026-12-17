@@ -157,6 +157,16 @@ export const paymentPromiseNoticeText = (notice: PaymentPromiseNotice | null | u
   return null;
 };
 
+export const PROMISE_SERVICE_ON_STATUSES = [
+  "pending_enable",
+  "active",
+  "partial",
+  "kept_enabled",
+] as const;
+
+export const canDisablePaymentPromise = (status: string) =>
+  (PROMISE_SERVICE_ON_STATUSES as readonly string[]).includes(status);
+
 export const formatPromiseRemaining = (expiresAt: string, now = Date.now()) => {
   const ms = new Date(expiresAt).getTime() - now;
   if (!Number.isFinite(ms)) return "—";

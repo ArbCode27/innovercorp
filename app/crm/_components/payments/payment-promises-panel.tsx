@@ -1,9 +1,19 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { PowerOff, RefreshCw, RotateCcw, Search, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import {
   Table,
   TableBody,
@@ -13,12 +23,25 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import {
+  canDisablePaymentPromise,
   formatPromiseRemaining,
   PROMISE_REASON_LABELS,
   promiseRemainingIsUrgent,
 } from "@/lib/smartolt/coverage";
 import { CRM_STORAGE_KEY } from "../../_lib/constants";
 import { CRM_SURFACES } from "../../_lib/crm-theme";
+import { PaymentsPagination } from "./payments-filters";
 
 type PromiseRow = {
   id: string;
@@ -33,6 +56,15 @@ type PromiseRow = {
   skip_reason: string | null;
 };
 
+type PromiseAction = "retry" | "disable" | "delete";
+
+type ConfirmAction = {
+  row: PromiseRow;
+  action: "disable" | "delete";
+};
+
+const PAGE_SIZE = 10;
+
 const STATUS_LABELS: Record<string, string> = {
   pending_enable: "Encolada",
   active: "Activa",
@@ -42,6 +74,32 @@ const STATUS_LABELS: Record<string, string> = {
   failed: "Fallida",
   cancelled: "Cancelada",
 };
+
+const STATUS_BADGE: Record<
+  string,
+  "info" | "success" | "warning" | "destructive" | "secondary" | "outline"
+> = {
+  pending_enable: "info",
+  active: "success",
+  partial: "warning",
+  expired: "outline",
+  kept_enabled: "success",
+  failed: "destructive",
+  cancelled: "secondary",
+};
+
+const OPEN_REMAINING = ["active", "partial", "pending_enable"];
+
+const moneyFormat = new Intl.NumberFormat("es-VE", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+const foldText = (value: string) =>
+  value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
 
 const readAgentId = () => {
   if (typeof window === "undefined") return null;
@@ -55,18 +113,28 @@ const readAgentId = () => {
   }
 };
 
+const clientLabel = (row: PromiseRow) => row.client_name || row.cedula || "este cliente";
+
 export const PaymentPromisesPanel = () => {
   const [rows, setRows] = useState<PromiseRow[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const [searchTerm, setSearchTerm] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [page, setPage] = useState(1);
+  const [actingId, setActingId] = useState<string | null>(null);
+  const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
+  const actingRef = useRef(false);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (mode: "initial" | "refresh" = "initial") => {
     const agentId = readAgentId();
     if (!agentId) {
       setIsLoading(false);
       return;
     }
-    setIsLoading(true);
+    if (mode === "refresh") setIsRefreshing(true);
+    else setIsLoading(true);
     try {
       const response = await fetch(`/api/crm/smartolt/promises?agent_id=${agentId}`);
       const payload = (await response.json()) as { promises?: PromiseRow[]; error?: string };
@@ -76,6 +144,7 @@ export const PaymentPromisesPanel = () => {
       toast.error(error instanceof Error ? error.message : "No se pudieron leer las promesas");
     } finally {
       setIsLoading(false);
+      setIsRefreshing(false);
     }
   }, []);
 
@@ -88,88 +157,308 @@ export const PaymentPromisesPanel = () => {
     return () => window.clearInterval(timer);
   }, []);
 
-  const handleRetry = async (promiseId: string) => {
+  useEffect(() => {
+    setPage(1);
+  }, [searchTerm, statusFilter]);
+
+  const filteredRows = useMemo(() => {
+    const query = foldText(searchTerm.trim());
+    return rows.filter((row) => {
+      if (statusFilter !== "all" && row.status !== statusFilter) return false;
+      if (!query) return true;
+      const haystack = foldText(
+        [row.client_name, row.cedula, row.transaction_code, ...row.onu_external_ids]
+          .filter(Boolean)
+          .join(" "),
+      );
+      return haystack.includes(query);
+    });
+  }, [rows, searchTerm, statusFilter]);
+
+  const pageCount = Math.max(1, Math.ceil(filteredRows.length / PAGE_SIZE));
+  const safePage = Math.min(page, pageCount);
+  const pageRows = filteredRows.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+  const hasFilters = searchTerm.trim().length > 0 || statusFilter !== "all";
+
+  const handleClearFilters = () => {
+    setSearchTerm("");
+    setStatusFilter("all");
+  };
+
+  const runAction = async (row: PromiseRow, action: PromiseAction) => {
     const agentId = readAgentId();
-    if (!agentId) return;
+    if (!agentId || actingRef.current) return;
+    actingRef.current = true;
+    setActingId(row.id);
     try {
       const response = await fetch("/api/crm/smartolt/promises", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ agent_id: agentId, promise_id: promiseId }),
+        body: JSON.stringify({
+          agent_id: agentId,
+          promise_id: row.id,
+          action,
+        }),
       });
-      const payload = (await response.json()) as { error?: string };
-      if (!response.ok) throw new Error(payload.error || "No se pudo reintentar");
-      toast.success("Se reintentó la habilitación");
-      await load();
+      const payload = (await response.json()) as { error?: string; onuDisabled?: boolean };
+      if (!response.ok) throw new Error(payload.error || "No se pudo completar la acción");
+
+      if (action === "retry") toast.success("Se reintentó la habilitación");
+      else if (action === "disable") {
+        toast.success(payload.onuDisabled ? "Servicio inhabilitado" : "Promesa cancelada");
+      } else {
+        toast.success(
+          payload.onuDisabled ? "Promesa eliminada y servicio inhabilitado" : "Promesa eliminada",
+        );
+      }
+      setConfirmAction(null);
+      await load("refresh");
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "No se pudo reintentar");
+      const fallback =
+        action === "disable"
+          ? "No se pudo inhabilitar"
+          : action === "delete"
+            ? "No se pudo eliminar"
+            : "No se pudo reintentar";
+      toast.error(error instanceof Error ? error.message : fallback);
+    } finally {
+      actingRef.current = false;
+      setActingId(null);
     }
   };
 
+  const handleConfirmAction = () => {
+    if (!confirmAction) return;
+    void runAction(confirmAction.row, confirmAction.action);
+  };
+
+  const confirmLabel = confirmAction ? clientLabel(confirmAction.row) : "";
+  const confirmCutsService = confirmAction
+    ? canDisablePaymentPromise(confirmAction.row.status)
+    : false;
+
   return (
-    <div className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        <p className={`text-sm ${CRM_SURFACES.textMuted}`}>
-          Clientes con promesa de pago. El tiempo se cuenta desde la conciliación en SAE.
-        </p>
-        <Button type="button" variant="secondary" onClick={() => void load()} disabled={isLoading}>
-          <RefreshCw className={`mr-2 size-4 ${isLoading ? "animate-spin" : ""}`} aria-hidden="true" />
-          Actualizar
-        </Button>
+    <div className="space-y-4">
+      <div className={`rounded-2xl p-4 ${CRM_SURFACES.elevated}`}>
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
+          <div className="relative min-w-0 flex-1">
+            <label htmlFor="promise-client-search" className="sr-only">
+              Buscar cliente
+            </label>
+            <Search
+              className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <Input
+              id="promise-client-search"
+              value={searchTerm}
+              onChange={(event) => setSearchTerm(event.target.value)}
+              placeholder="Buscar cliente, cédula o referencia"
+              className={`h-10 pl-9 ${searchTerm ? "pr-9" : ""}`}
+            />
+            {searchTerm ? (
+              <button
+                type="button"
+                onClick={() => setSearchTerm("")}
+                className="absolute top-1/2 right-2.5 -translate-y-1/2 cursor-pointer rounded-full p-0.5 text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                aria-label="Limpiar búsqueda">
+                <X className="size-4" aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
+
+          <div className="w-full lg:w-52">
+            <label htmlFor="promise-status-filter" className="sr-only">
+              Filtrar por estado
+            </label>
+            <Select value={statusFilter} onValueChange={setStatusFilter}>
+              <SelectTrigger id="promise-status-filter" className="h-10 w-full" aria-label="Filtrar por estado">
+                <SelectValue placeholder="Estado" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">Todos los estados</SelectItem>
+                {Object.entries(STATUS_LABELS).map(([value, label]) => (
+                  <SelectItem key={value} value={value}>
+                    {label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 lg:ml-auto">
+            <p className={`text-xs ${CRM_SURFACES.textMuted}`}>
+              {filteredRows.length} de {rows.length}{" "}
+              {rows.length === 1 ? "promesa" : "promesas"}
+            </p>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => void load("refresh")}
+              disabled={isLoading || isRefreshing}
+              aria-label="Actualizar promesas">
+              <RefreshCw className={`size-4 ${isRefreshing ? "animate-spin" : ""}`} aria-hidden="true" />
+              Actualizar
+            </Button>
+          </div>
+        </div>
+        {hasFilters ? (
+          <div className="mt-3 flex justify-end">
+            <Button type="button" variant="ghost" size="sm" onClick={handleClearFilters}>
+              <X className="size-4" aria-hidden="true" />
+              Limpiar filtros
+            </Button>
+          </div>
+        ) : null}
       </div>
-      <div className="overflow-x-auto rounded-xl border">
-        <Table className="min-w-[860px]">
+
+      <Card className="overflow-hidden py-0">
+        <Table className="min-w-[1080px]">
           <TableHeader>
-            <TableRow>
-              <TableHead>Cliente</TableHead>
+            <TableRow className="bg-muted/40 hover:bg-muted/40">
+              <TableHead className="pl-4">Cliente</TableHead>
               <TableHead>Cédula</TableHead>
               <TableHead>ONUs</TableHead>
               <TableHead>Pago / mensualidad</TableHead>
               <TableHead>Referencia</TableHead>
               <TableHead>Tiempo restante</TableHead>
               <TableHead>Estado</TableHead>
+              <TableHead className="pr-4 text-right">Acciones</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {rows.length === 0 ? (
-              <TableRow>
-                <TableCell colSpan={7} className="h-24 text-center">
-                  {isLoading ? "Cargando promesas…" : "No hay promesas de pago."}
+            {pageRows.length === 0 ? (
+              <TableRow className="hover:bg-transparent">
+                <TableCell colSpan={8} className="h-28 text-center">
+                  <p className="font-medium">
+                    {isLoading
+                      ? "Cargando promesas…"
+                      : hasFilters
+                        ? "Ningún cliente coincide con la búsqueda"
+                        : "No hay promesas de pago"}
+                  </p>
+                  {hasFilters && !isLoading ? (
+                    <Button
+                      type="button"
+                      variant="link"
+                      className="mt-1"
+                      onClick={handleClearFilters}>
+                      Limpiar filtros
+                    </Button>
+                  ) : null}
                 </TableCell>
               </TableRow>
             ) : (
-              rows.map((row) => {
+              pageRows.map((row) => {
                 const remaining = formatPromiseRemaining(row.expires_at, now);
                 const urgent = promiseRemainingIsUrgent(row.expires_at, now);
-                const reason = row.skip_reason ? PROMISE_REASON_LABELS[row.skip_reason] || row.skip_reason : null;
+                const reason = row.skip_reason
+                  ? PROMISE_REASON_LABELS[row.skip_reason] || row.skip_reason
+                  : null;
+                const canDisable = canDisablePaymentPromise(row.status);
+                const busy = actingId === row.id;
+                const onuLabel = row.onu_external_ids.length
+                  ? row.onu_external_ids.join(", ")
+                  : "";
+
                 return (
-                  <TableRow key={row.id}>
-                    <TableCell className="font-medium">{row.client_name || "—"}</TableCell>
-                    <TableCell className="font-mono text-xs">{row.cedula || "—"}</TableCell>
-                    <TableCell className="max-w-[180px] truncate font-mono text-xs">
-                      {row.onu_external_ids.length ? row.onu_external_ids.join(", ") : "—"}
+                  <TableRow key={row.id} data-state={busy ? "selected" : undefined}>
+                    <TableCell className="pl-4 font-medium">
+                      <span className="block max-w-[220px] truncate">
+                        {row.client_name || "Sin nombre"}
+                      </span>
+                    </TableCell>
+                    <TableCell className="font-mono text-xs tracking-tight">
+                      {row.cedula || "—"}
                     </TableCell>
                     <TableCell>
-                      {row.paid_amount.toFixed(2)} / {row.monthly_amount.toFixed(2)}
+                      {row.onu_external_ids.length ? (
+                        <span
+                          className="inline-flex max-w-[180px] items-center gap-2"
+                          title={onuLabel}>
+                          <Badge variant="secondary">{row.onu_external_ids.length}</Badge>
+                          <span className="truncate font-mono text-xs">{onuLabel}</span>
+                        </span>
+                      ) : (
+                        <span className={`text-xs ${CRM_SURFACES.textMuted}`}>Sin ONU</span>
+                      )}
+                    </TableCell>
+                    <TableCell className="tabular-nums">
+                      {moneyFormat.format(row.paid_amount)}
+                      <span className={`mx-1 ${CRM_SURFACES.textMuted}`}>/</span>
+                      {moneyFormat.format(row.monthly_amount)}
                     </TableCell>
                     <TableCell className="font-mono text-xs">{row.transaction_code || "—"}</TableCell>
-                    <TableCell className={urgent ? "font-medium text-amber-700 dark:text-amber-300" : undefined}>
-                      {["active", "partial", "pending_enable"].includes(row.status) ? remaining : "—"}
+                    <TableCell>
+                      {OPEN_REMAINING.includes(row.status) ? (
+                        <span
+                          className={
+                            urgent
+                              ? "font-medium text-amber-700 dark:text-amber-300"
+                              : undefined
+                          }>
+                          {remaining}
+                        </span>
+                      ) : (
+                        <span className={CRM_SURFACES.textMuted}>—</span>
+                      )}
                     </TableCell>
                     <TableCell>
                       <div className="space-y-1">
-                        <p>{STATUS_LABELS[row.status] || row.status}</p>
-                        {reason ? <p className={`text-xs ${CRM_SURFACES.textMuted}`}>{reason}</p> : null}
+                        <Badge variant={STATUS_BADGE[row.status] || "outline"}>
+                          {STATUS_LABELS[row.status] || row.status}
+                        </Badge>
+                        {reason ? (
+                          <p className={`max-w-[220px] text-xs ${CRM_SURFACES.textMuted}`}>{reason}</p>
+                        ) : null}
+                      </div>
+                    </TableCell>
+                    <TableCell className="pr-4">
+                      <div className="flex items-center justify-end gap-1.5">
                         {row.status === "failed" ? (
                           <Button
                             type="button"
                             size="sm"
                             variant="outline"
-                            className="h-7 text-[11px]"
-                            onClick={() => void handleRetry(row.id)}>
+                            disabled={busy}
+                            aria-label={`Reintentar habilitación de ${clientLabel(row)}`}
+                            onClick={() => void runAction(row, "retry")}>
+                            <RotateCcw className="size-3.5" aria-hidden="true" />
                             Reintentar
                           </Button>
                         ) : null}
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <span className="inline-flex">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={!canDisable || busy}
+                                aria-label={`Inhabilitar servicio de ${clientLabel(row)}`}
+                                onClick={() => setConfirmAction({ row, action: "disable" })}>
+                                <PowerOff className="size-3.5" aria-hidden="true" />
+                                Inhabilitar
+                              </Button>
+                            </span>
+                          </TooltipTrigger>
+                          <TooltipContent>
+                            {canDisable
+                              ? "Cortar el servicio y cancelar la promesa"
+                              : "El servicio no está habilitado"}
+                          </TooltipContent>
+                        </Tooltip>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={busy}
+                          className="text-destructive hover:text-destructive"
+                          aria-label={`Eliminar promesa de ${clientLabel(row)}`}
+                          onClick={() => setConfirmAction({ row, action: "delete" })}>
+                          <Trash2 className="size-3.5" aria-hidden="true" />
+                          Eliminar
+                        </Button>
                       </div>
                     </TableCell>
                   </TableRow>
@@ -178,7 +467,58 @@ export const PaymentPromisesPanel = () => {
             )}
           </TableBody>
         </Table>
-      </div>
+      </Card>
+
+      <PaymentsPagination
+        page={safePage}
+        pageSize={PAGE_SIZE}
+        total={filteredRows.length}
+        isLoading={isRefreshing || actingId !== null}
+        onPageChange={setPage}
+      />
+
+      <AlertDialog
+        open={confirmAction !== null}
+        onOpenChange={(open) => {
+          if (!open && !actingId) setConfirmAction(null);
+        }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {confirmAction?.action === "delete" ? "Eliminar promesa" : "Inhabilitar servicio"}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {confirmAction?.action === "delete"
+                ? confirmCutsService
+                  ? `Se eliminará la promesa de ${confirmLabel} y se inhabilitará la ONU. Esta acción no se puede deshacer.`
+                  : `Se eliminará la promesa de ${confirmLabel}. Esta acción no se puede deshacer.`
+                : `Se cortará el servicio de ${confirmLabel} y la promesa quedará cancelada.`}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={actingId !== null}>Cancelar</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={actingId !== null}
+              className={
+                confirmAction?.action === "delete"
+                  ? "bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                  : undefined
+              }
+              onClick={(event) => {
+                event.preventDefault();
+                handleConfirmAction();
+              }}>
+              {actingId
+                ? confirmAction?.action === "delete"
+                  ? "Eliminando…"
+                  : "Inhabilitando…"
+                : confirmAction?.action === "delete"
+                  ? "Eliminar"
+                  : "Inhabilitar"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 };
