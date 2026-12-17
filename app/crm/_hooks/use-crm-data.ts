@@ -30,6 +30,7 @@ import type {
   Conversation,
   ConversationFilter,
   CreateClientInput,
+  UpdateClientInput,
   CreateLabelInput,
   CreateQuickReplyInput,
   CreateTicketInput,
@@ -1415,6 +1416,27 @@ export const useCrmData = (agent: Agent | null) => {
     toast.success(`${saved.name} agregado`);
   };
 
+  const updateClient = async (clientId: number, input: UpdateClientInput) => {
+    const saved = await crmService.updateClient(clientId, input);
+    setData((current) => ({
+      ...current,
+      clients: current.clients.map((client) =>
+        client.id === saved.id ? saved : client,
+      ),
+    }));
+    toast.success(`${saved.name} actualizado`);
+  };
+
+  const deleteClient = async (client: Client) => {
+    await crmService.deleteClient(client.id);
+    setData((current) => ({
+      ...current,
+      clients: current.clients.filter((item) => item.id !== client.id),
+      tickets: current.tickets.filter((ticket) => ticket.client_id !== client.id),
+    }));
+    toast.success(`${client.name} eliminado`);
+  };
+
   const associateSaeToConversation = async (candidate: SaeLinkCandidate) => {
     if (!selectedConversation || !agent?.id) return;
 
@@ -1660,6 +1682,8 @@ export const useCrmData = (agent: Agent | null) => {
     claimConversationForAgent,
     applyConversationClaimLocally,
     createClient,
+    updateClient,
+    deleteClient,
     associateSaeToConversation,
     unlinkSaeFromClient,
     createTicket,

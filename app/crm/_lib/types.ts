@@ -306,6 +306,17 @@ export interface CreateClientInput {
   plan: string;
   zone: string;
   account: ClientAccountStatus;
+  /** Sucursal comercial. Se guarda en `franquicia`. */
+  franquicia?: string;
+}
+
+export interface UpdateClientInput {
+  name: string;
+  phone: string;
+  plan: string;
+  zone: string;
+  account: ClientAccountStatus;
+  franquicia: string;
 }
 
 export interface CreateTicketInput {

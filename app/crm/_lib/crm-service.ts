@@ -8,6 +8,7 @@ import type {
   AgentStatus,
   Conversation,
   CreateClientInput,
+  UpdateClientInput,
   CreateLabelInput,
   CreateQuickReplyInput,
   CreateTicketInput,
@@ -654,6 +655,7 @@ export const crmService = {
         plan: input.plan,
         zone: input.zone,
         account: input.account,
+        franquicia: input.franquicia?.trim() || null,
         color: color.color,
         bg: color.bg,
         initials: getInitials(input.name),
@@ -663,6 +665,47 @@ export const crmService = {
 
     throwIfError(error);
     return ensureData(data, "No se pudo crear el cliente");
+  },
+
+  async updateClient(clientId: number, input: UpdateClientInput) {
+    const { data, error } = await db()
+      .from("clients")
+      .update({
+        name: input.name,
+        phone: input.phone,
+        plan: input.plan,
+        zone: input.zone,
+        account: input.account,
+        franquicia: input.franquicia.trim() || null,
+        initials: getInitials(input.name),
+      })
+      .eq("id", clientId)
+      .select()
+      .single<Client>();
+
+    throwIfError(error);
+    return ensureData(data, "No se pudo actualizar el cliente");
+  },
+
+  async deleteClient(clientId: number) {
+    const { error } = await db().from("clients").delete().eq("id", clientId);
+    if (!error) return;
+
+    const code =
+      typeof error === "object" && error && "code" in error
+        ? String((error as { code?: unknown }).code || "")
+        : "";
+    if (code === "23503") {
+      throw new Error(
+        "No se puede eliminar este cliente porque tiene conversaciones, pagos u otros registros asociados.",
+      );
+    }
+
+    const message =
+      typeof error === "object" && error && "message" in error
+        ? String((error as { message?: unknown }).message || "").trim()
+        : "";
+    throw new Error(message || "No se pudo eliminar el cliente");
   },
 
   async getClientById(clientId: number) {
