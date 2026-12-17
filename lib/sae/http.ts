@@ -64,19 +64,31 @@ const readRejectedInfo = (payload: unknown) => {
   return readPayloadError(payload);
 };
 
+const readNextToken = (pagination: Record<string, unknown>) => {
+  const keys = ["nextPageToken", "next_page_token", "nextCursor", "next_cursor"];
+  for (const key of keys) {
+    const value = pagination[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return null;
+};
+
+const readTotal = (pagination: Record<string, unknown>) => {
+  const raw = pagination.total ?? pagination.totalCount ?? pagination.totalItems;
+  const total = Number(raw);
+  return Number.isFinite(total) && total >= 0 ? total : null;
+};
+
 const readPagination = (
   raw: unknown,
   fallbackLimit: number,
 ): SaePagination | null => {
   const pagination = asRecord(raw);
   if (!pagination) return null;
-  const next =
-    typeof pagination.nextPageToken === "string" && pagination.nextPageToken.trim()
-      ? pagination.nextPageToken.trim()
-      : null;
   return {
     limit: Number(pagination.limit) || fallbackLimit,
-    nextPageToken: next,
+    nextPageToken: readNextToken(pagination),
+    total: readTotal(pagination),
   };
 };
 
@@ -213,6 +225,7 @@ export const searchSaeAbonados = async (
     franquiciaNombre?: string | null;
     limit?: number | null;
     cursor?: string | null;
+    timeoutMs?: number | null;
   },
 ): Promise<{ data: SaeAbonadoListItem[]; pagination: SaePagination | null }> => {
   const params = new URLSearchParams();
@@ -236,18 +249,20 @@ export const searchSaeAbonados = async (
   const payload = await saeRequest<{
     data?: SaeAbonadoListItem[];
     pagination?: SaePagination;
-  }>(credentials, `/v1/abonados?${params.toString()}`);
+    total?: number;
+  }>(credentials, `/v1/abonados?${params.toString()}`, {
+    timeoutMs: query.timeoutMs ?? undefined,
+  });
 
   const data = Array.isArray(payload?.data) ? payload.data : [];
+  const pagination = readPagination(payload?.pagination, limit);
+  const rootTotal = readTotal(asRecord(payload) || {});
+  if (pagination && pagination.total == null && rootTotal != null) {
+    pagination.total = rootTotal;
+  }
   return {
     data,
-    pagination: readPagination(payload?.pagination, limit) ||
-      (payload?.pagination
-        ? {
-            limit: Number(payload.pagination.limit) || limit,
-            nextPageToken: payload.pagination.nextPageToken ?? null,
-          }
-        : null),
+    pagination,
   };
 };
 

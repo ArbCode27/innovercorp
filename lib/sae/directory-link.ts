@@ -2,6 +2,7 @@ import { phoneLast10 } from "@/lib/phone-match";
 import {
   directoryAccountStatus,
   digitsOnly,
+  keepAbonadoForFranchise,
   type SaeAbonadoListItem,
 } from "./contract";
 
@@ -92,6 +93,28 @@ export const buildDirectoryClientPatch = (
   return next;
 };
 
+/** El listado de CUA a veces no repite el nombre de la franquicia. */
+export const prepareDirectoryAbonado = (
+  item: SaeAbonadoListItem,
+  franchise: string,
+): SaeAbonadoListItem | null => {
+  const expected = String(franchise || "").trim();
+  if (!expected) return item;
+  if (!keepAbonadoForFranchise(item.franquiciaNombre, expected)) return null;
+  if (String(item.franquiciaNombre || "").trim()) return item;
+  return { ...item, franquiciaNombre: expected };
+};
+
+const createDirectoryClient = (
+  phone: string,
+  finalizePhone: boolean,
+): DirectoryLinkDecision => ({
+  action: "create",
+  phone: phone || null,
+  linkedByPhone: false,
+  cedulaOnly: !phone && finalizePhone,
+});
+
 export const decideSaeDirectoryLink = (input: {
   item: SaeAbonadoListItem;
   bySae: DirectoryLinkClient[];
@@ -111,26 +134,12 @@ export const decideSaeDirectoryLink = (input: {
   }
 
   const saeClient = input.bySae[0] || null;
-  if (saeClient && input.byCedula.some((client) => client.id !== saeClient.id)) {
-    return {
-      action: "conflict",
-      message: "La cédula y el id SAE apuntan a clientes distintos",
-    };
-  }
-  if (!saeClient && input.byCedula.length > 1) {
-    return { action: "conflict", message: "La cédula está en más de un cliente" };
-  }
+  const unboundCedula = input.byCedula.filter((client) => isBlank(client.sae_abonado_id));
+  let identity: DirectoryLinkClient | null = saeClient;
+  if (!identity && unboundCedula.length === 1) identity = unboundCedula[0];
 
-  const identity = saeClient || input.byCedula[0] || null;
   const phoneClients = phone ? dedupeClients(input.byPhone) : [];
-  if (phoneClients.length > 1) {
-    return {
-      action: "conflict",
-      message: "El teléfono SAE coincide con varios clientes",
-    };
-  }
-
-  const phoneClient = phoneClients[0] || null;
+  const phoneClient = phoneClients.length === 1 ? phoneClients[0] : null;
   let target = identity;
   let releaseShellId: number | null = null;
   let foundByPhone = false;
@@ -141,42 +150,35 @@ export const decideSaeDirectoryLink = (input: {
       (!isBlank(phoneClient.sae_abonado_id) && phoneClient.sae_abonado_id !== saeId);
     const identityHasOwnPhone =
       !isBlank(identity.whatsapp_id) || !isBlank(identity.phone);
-    if (phoneBlocked || identityHasOwnPhone) {
-      return {
-        action: "conflict",
-        message: "La cédula y el teléfono apuntan a clientes distintos",
-      };
+    if (!phoneBlocked && !identityHasOwnPhone) {
+      target = phoneClient;
+      releaseShellId = identity.id;
     }
-    target = phoneClient;
-    releaseShellId = identity.id;
-  } else if (!identity && phoneClient) {
+  } else if (
+    !identity &&
+    phoneClient &&
+    (isBlank(phoneClient.sae_abonado_id) || phoneClient.sae_abonado_id === saeId)
+  ) {
     target = phoneClient;
     foundByPhone = true;
   }
 
   const cedulaOnly = !phone && input.finalizePhone;
 
-  if (!target) {
-    return {
-      action: "create",
-      phone: phone || null,
-      linkedByPhone: false,
-      cedulaOnly,
-    };
-  }
+  if (!target) return createDirectoryClient(phone, input.finalizePhone);
 
   if (!isBlank(target.cedula) && cedula && digitsOnly(target.cedula) !== cedula) {
-    return { action: "conflict", message: "El cliente ya tiene otra cédula" };
+    if (saeClient && target.id === saeClient.id) {
+      return { action: "conflict", message: "El cliente ya tiene otra cédula" };
+    }
+    return createDirectoryClient(phone, input.finalizePhone);
   }
   if (
     !isBlank(target.sae_abonado_id) &&
     saeId &&
     target.sae_abonado_id !== saeId
   ) {
-    return {
-      action: "conflict",
-      message: "El cliente ya está vinculado a otro abonado SAE",
-    };
+    return createDirectoryClient(phone, input.finalizePhone);
   }
 
   const fillsIdentity =

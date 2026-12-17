@@ -5,6 +5,7 @@ import {
   buildDirectoryClientPatch,
   decideSaeDirectoryLink,
   phonePassCursor,
+  prepareDirectoryAbonado,
   readPhonePassCursor,
   usableSaePhone,
   type DirectoryLinkClient,
@@ -99,7 +100,7 @@ describe("decideSaeDirectoryLink", () => {
     expect(patch.name).toBeUndefined();
   });
 
-  it("registra conflicto si la cédula y el teléfono apuntan a clientes distintos", () => {
+  it("no mezcla la cédula con otro teléfono y deja el contrato en la ficha de la cédula", () => {
     const decision = decideSaeDirectoryLink({
       item: abonado({ telefonoMovil: "04141234567" }),
       bySae: [],
@@ -108,9 +109,48 @@ describe("decideSaeDirectoryLink", () => {
       finalizePhone: true,
     });
 
+    expect(decision).toMatchObject({
+      action: "update",
+      clientId: 1,
+      releaseShellId: null,
+      linkedByPhone: false,
+    });
+  });
+
+  it("crea otra ficha cuando la cédula ya pertenece a otro abonado SAE", () => {
+    const decision = decideSaeDirectoryLink({
+      item: abonado({ abonadoId: "a-2" }),
+      bySae: [],
+      byCedula: [client({ id: 1, cedula: "12345678", sae_abonado_id: "a-1" })],
+      byPhone: [],
+      finalizePhone: false,
+    });
+
     expect(decision).toEqual({
-      action: "conflict",
-      message: "La cédula y el teléfono apuntan a clientes distintos",
+      action: "create",
+      phone: null,
+      linkedByPhone: false,
+      cedulaOnly: false,
+    });
+  });
+
+  it("crea la ficha cuando el teléfono coincide con varios clientes", () => {
+    const decision = decideSaeDirectoryLink({
+      item: abonado({ telefonoMovil: "04141234567" }),
+      bySae: [],
+      byCedula: [],
+      byPhone: [
+        client({ id: 1, phone: "04141234567" }),
+        client({ id: 2, phone: "584141234567" }),
+      ],
+      finalizePhone: false,
+    });
+
+    expect(decision).toEqual({
+      action: "create",
+      phone: "04141234567",
+      linkedByPhone: false,
+      cedulaOnly: false,
     });
   });
 
@@ -174,6 +214,24 @@ describe("decideSaeDirectoryLink", () => {
       releaseShellId: 3,
       linkedByPhone: true,
     });
+  });
+});
+
+describe("prepareDirectoryAbonado", () => {
+  it("completa CUA cuando el listado no trae franquicia", () => {
+    expect(prepareDirectoryAbonado(abonado({ franquiciaNombre: null }), "CUA")).toMatchObject({
+      franquiciaNombre: "CUA",
+    });
+  });
+
+  it("deja fuera una franquicia distinta de CUA", () => {
+    expect(prepareDirectoryAbonado(abonado({ franquiciaNombre: "OTRA" }), "CUA")).toBeNull();
+  });
+
+  it("conserva el nombre cuando ya es CUA", () => {
+    expect(prepareDirectoryAbonado(abonado({ franquiciaNombre: "cua" }), "CUA")?.franquiciaNombre).toBe(
+      "cua",
+    );
   });
 });
 

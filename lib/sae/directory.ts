@@ -14,6 +14,7 @@ import {
   buildDirectoryClientPatch,
   decideSaeDirectoryLink,
   phonePassCursor,
+  prepareDirectoryAbonado,
   readPhonePassCursor,
   SAE_PHONE_PASS_BATCH,
   usableSaePhone,
@@ -29,7 +30,10 @@ type SyncCounts = {
   conflicts: number;
   linkedByPhone: number;
   cedulaOnly: number;
+  scanned: number;
 };
+
+const DIRECTORY_PAGE_LIMIT = 25;
 
 type UpsertResult = {
   status: "created" | "updated" | "skipped" | "conflict";
@@ -56,6 +60,7 @@ const emptyCounts = (): SyncCounts => ({
   conflicts: 0,
   linkedByPhone: 0,
   cedulaOnly: 0,
+  scanned: 0,
 });
 
 const parseCounts = (value: unknown): SyncCounts => {
@@ -67,6 +72,7 @@ const parseCounts = (value: unknown): SyncCounts => {
     conflicts: Number(row.conflicts) || 0,
     linkedByPhone: Number(row.linkedByPhone) || 0,
     cedulaOnly: Number(row.cedulaOnly) || 0,
+    scanned: Number(row.scanned) || 0,
   };
 };
 
@@ -77,6 +83,7 @@ const addCounts = (left: SyncCounts, right: SyncCounts): SyncCounts => ({
   conflicts: left.conflicts + right.conflicts,
   linkedByPhone: left.linkedByPhone + right.linkedByPhone,
   cedulaOnly: left.cedulaOnly + right.cedulaOnly,
+  scanned: left.scanned + right.scanned,
 });
 
 const initialsFor = (name: string) =>
@@ -102,13 +109,14 @@ const loadPage = async (
       limit,
       cursor,
       franquiciaNombre,
+      timeoutMs: 20_000,
     });
 
   try {
-    return await requestPage(100);
+    return await requestPage(DIRECTORY_PAGE_LIMIT);
   } catch (error) {
     try {
-      return await requestPage(40);
+      return await requestPage(15);
     } catch (retryError) {
       throw retryError instanceof Error ? retryError : error;
     }
@@ -523,6 +531,7 @@ export const importSaeDirectoryPage = async (input: {
     done: boolean;
     counts: SyncCounts;
     errors: SyncError[];
+    total?: number | null;
   }) => {
     await input.supabase
       .from("client_directory_sync_runs")
@@ -549,6 +558,7 @@ export const importSaeDirectoryPage = async (input: {
         done: result.done,
         counts: result.counts,
         errors: result.errors,
+        total: result.total ?? null,
       };
     }
 
@@ -563,6 +573,7 @@ export const importSaeDirectoryPage = async (input: {
       done: result.done,
       counts: result.counts,
       errors: result.errors,
+      total: result.total ?? null,
     };
   };
 
@@ -666,8 +677,12 @@ export const importSaeDirectoryPage = async (input: {
   const pageErrors: SyncError[] = [];
 
   for (const raw of fetched.data) {
-    const item = readAbonado(raw);
-    if (!isSaeImportFranchise(item.franquiciaNombre)) continue;
+    pageCounts.scanned += 1;
+    const item = prepareDirectoryAbonado(readAbonado(raw), franchiseName);
+    if (!item) {
+      pageCounts.skipped += 1;
+      continue;
+    }
 
     try {
       const outcome = await upsertAbonado(
@@ -687,17 +702,26 @@ export const importSaeDirectoryPage = async (input: {
   }
 
   const saeNext = fetched.pagination?.nextPageToken || null;
+  const stalled = Boolean(saeNext && pageCursor && saeNext === pageCursor);
+  if (stalled) {
+    pageErrors.push({
+      cedula: null,
+      sae_abonado_id: null,
+      message: "SAE repitió la misma página y se cortó el listado para no quedar en un bucle.",
+    });
+  }
   const counts = addCounts(storedCounts, pageCounts);
   const errors = [...storedErrors, ...pageErrors].slice(-100);
   return persist({
     ok: true,
     status: "incomplete",
     phase: "list",
-    cursor: saeNext || phonePassCursor(0),
+    cursor: !saeNext || stalled ? phonePassCursor(0) : saeNext,
     page: page + 1,
     done: false,
     counts,
     errors,
+    total: fetched.pagination?.total ?? null,
   });
 };
 

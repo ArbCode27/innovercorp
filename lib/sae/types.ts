@@ -15,6 +15,7 @@ export type SaeConfig = {
 export type SaePagination = {
   limit: number;
   nextPageToken?: string | null;
+  total?: number | null;
 };
 
 export type SaeAbonadoListItem = {

@@ -30,6 +30,12 @@ import {
 } from "@/lib/sae/contract";
 import { CRM_SURFACES } from "../../_lib/crm-theme";
 import type { Agent } from "../../_lib/types";
+import {
+  emptySaeImportCounts,
+  emptySaeImportProgress,
+  SaeImportProgressDialog,
+  type SaeImportProgress,
+} from "./sae-import-progress-dialog";
 
 type SaeAccount = {
   id_cuba: string;
@@ -76,7 +82,7 @@ export const SaeIntegrationSettingsSection = ({
   const [isPickerOpen, setIsPickerOpen] = useState(false);
   const [catalog, setCatalog] = useState<SaeAccount[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [importLabel, setImportLabel] = useState("");
+  const [importProgress, setImportProgress] = useState<SaeImportProgress | null>(null);
 
   const load = useCallback(async () => {
     if (!currentAgent) return;
@@ -288,51 +294,100 @@ export const SaeIntegrationSettingsSection = ({
   const handleImport = async () => {
     if (!currentAgent || !isAdmin || isImporting) return;
     setIsImporting(true);
+    setImportProgress(emptySaeImportProgress());
     let cursor: string | null = "start";
     let runId: string | null = null;
+    let attempts = 0;
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     try {
       for (;;) {
-        const response = await fetch("/api/crm/clients/directory-sync", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            agent_id: currentAgent.id,
-            provider: "sae",
-            cursor,
-            runId,
-            franchise: null,
-          }),
-        });
+        let response: Response;
+        try {
+          response = await fetch("/api/crm/clients/directory-sync", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              agent_id: currentAgent.id,
+              provider: "sae",
+              cursor,
+              runId,
+              franchise: null,
+            }),
+          });
+        } catch (error) {
+          if (attempts >= 2) throw error;
+          attempts += 1;
+          setImportProgress((current) =>
+            current
+              ? { ...current, notice: `La página no respondió. Reintento ${attempts} de 2…` }
+              : current,
+          );
+          await wait(1000 * attempts);
+          continue;
+        }
+
         const payload = (await response.json()) as {
           error?: string;
           runId?: string;
           cursor?: string | null;
           page?: number;
           done?: boolean;
+          total?: number | null;
           phase?: "list" | "phones";
-          counts?: {
-            created: number;
-            updated: number;
-            skipped: number;
-            conflicts: number;
-            linkedByPhone: number;
-            cedulaOnly: number;
-          };
+          counts?: Partial<SaeImportProgress["counts"]>;
+          errors?: { message?: string }[];
         };
-        if (!response.ok) throw new Error(payload.error || "No se pudo importar");
+        if (!response.ok) {
+          const message = payload.error || "No se pudo importar";
+          if (response.status < 500 || attempts >= 2) throw new Error(message);
+          attempts += 1;
+          setImportProgress((current) =>
+            current
+              ? { ...current, notice: `${message} Reintento ${attempts} de 2…` }
+              : current,
+          );
+          await wait(1000 * attempts);
+          continue;
+        }
+
+        attempts = 0;
         runId = payload.runId || runId;
-        cursor = payload.cursor || null;
-        const counts = payload.counts;
-        const progress = `${counts?.created || 0} nuevos, ${counts?.updated || 0} actualizados, ${counts?.linkedByPhone || 0} por teléfono, ${counts?.cedulaOnly || 0} solo cédula, ${counts?.conflicts || 0} conflictos`;
-        const headline = payload.phase === "phones" ? "Teléfonos" : `Página ${payload.page || 0}`;
-        setImportLabel(`${headline}: ${progress}`);
-        if (payload.done || !cursor) {
+        cursor = payload.cursor ?? null;
+        const counts = { ...emptySaeImportCounts(), ...payload.counts };
+        const errors = (payload.errors || [])
+          .map((item) => String(item.message || "").trim())
+          .filter(Boolean)
+          .slice(-5);
+        const finished = Boolean(payload.done || !cursor);
+        const progress = `${counts.created} nuevos, ${counts.updated} actualizados, ${counts.linkedByPhone} por teléfono, ${counts.cedulaOnly} solo cédula, ${counts.conflicts} conflictos`;
+        setImportProgress((current) => ({
+          phase: payload.phase === "phones" ? "phones" : "list",
+          page: payload.page || 0,
+          total: payload.total ?? current?.total ?? null,
+          counts,
+          errors,
+          done: finished,
+          error: null,
+          notice: null,
+        }));
+        if (finished) {
           toast.success(`Importación lista. ${progress}.`);
           break;
         }
+        if ((payload.page || 0) >= 2000) {
+          throw new Error(
+            "SAE siguió devolviendo páginas después de 2000. Se detuvo la importación.",
+          );
+        }
       }
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "No se pudo importar");
+      const message = error instanceof Error ? error.message : "No se pudo importar";
+      setImportProgress((current) =>
+        current
+          ? { ...current, error: message, notice: null }
+          : { ...emptySaeImportProgress(), error: message },
+      );
+      toast.error(message);
     } finally {
       setIsImporting(false);
     }
@@ -610,11 +665,23 @@ export const SaeIntegrationSettingsSection = ({
         </div>
       ) : null}
 
+      {importProgress ? (
+        <SaeImportProgressDialog
+          open
+          isRunning={isImporting}
+          progress={importProgress}
+          onOpenChange={(open) => {
+            if (!open) setImportProgress(null);
+          }}
+        />
+      ) : null}
+
       {isAdmin ? (
         <div className="mt-5 space-y-2">
           <p className={`text-sm ${CRM_SURFACES.textMuted}`}>
-            Solo se importan los contratos de la franquicia {SAE_IMPORT_FRANCHISE}. Si el
-            teléfono coincide, se completa esa ficha de WhatsApp. Si SAE no trae número, el
+            Se importan todos los abonados de la franquicia {SAE_IMPORT_FRANCHISE}, página por
+            página. La ventana de progreso sigue abierta hasta que SAE no devuelve más contratos.
+            Si el teléfono coincide, se completa esa ficha de WhatsApp. Si SAE no trae número, el
             cliente queda identificado por su cédula.
           </p>
           <div className="flex flex-wrap gap-2">
@@ -624,7 +691,14 @@ export const SaeIntegrationSettingsSection = ({
               disabled={isImporting || isPurgingWispro}
               onClick={() => void handleImport()}
               aria-label={`Importar contratos de ${SAE_IMPORT_FRANCHISE}`}>
-              {isImporting ? importLabel || "Importando…" : `Importar contratos de ${SAE_IMPORT_FRANCHISE}`}
+              {isImporting ? (
+                <>
+                  <Loader2 className="mr-2 size-4 animate-spin" aria-hidden="true" />
+                  Importando…
+                </>
+              ) : (
+                `Importar contratos de ${SAE_IMPORT_FRANCHISE}`
+              )}
             </Button>
             <Button
               type="button"
