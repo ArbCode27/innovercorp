@@ -1,4 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { buildPhoneOrFilter } from "@/app/crm/_lib/client-identity";
+import { phonesMatch } from "@/lib/phone-match";
 import {
   directoryAccountStatus,
   digitsOnly,
@@ -8,7 +10,16 @@ import {
   saeFranchiseNamesMatch,
   type SaeAbonadoListItem,
 } from "./contract";
-import { searchSaeAbonados, type SaeCredentials } from "./http";
+import {
+  buildDirectoryClientPatch,
+  decideSaeDirectoryLink,
+  phonePassCursor,
+  readPhonePassCursor,
+  SAE_PHONE_PASS_BATCH,
+  usableSaePhone,
+  type DirectoryLinkClient,
+} from "./directory-link";
+import { getSaeAbonado, searchSaeAbonados, type SaeCredentials } from "./http";
 import { listChildFranchises, loadOrganization, loadSaeCredentials } from "./store";
 
 type SyncCounts = {
@@ -16,6 +27,15 @@ type SyncCounts = {
   updated: number;
   skipped: number;
   conflicts: number;
+  linkedByPhone: number;
+  cedulaOnly: number;
+};
+
+type UpsertResult = {
+  status: "created" | "updated" | "skipped" | "conflict";
+  linkedByPhone: boolean;
+  cedulaOnly: boolean;
+  message: string | null;
 };
 
 type SyncError = {
@@ -24,24 +44,18 @@ type SyncError = {
   message: string;
 };
 
-type ClientRow = {
-  id: number;
-  name: string | null;
-  phone: string | null;
-  zone: string | null;
-  plan: string | null;
-  account: string | null;
-  cedula: string | null;
-  sae_abonado_id: string | null;
-  franquicia: string | null;
-  organization_id: string | null;
-};
+type ClientRow = DirectoryLinkClient;
+
+const CLIENT_SELECT =
+  "id, name, phone, whatsapp_id, zone, plan, account, cedula, sae_abonado_id, franquicia, organization_id";
 
 const emptyCounts = (): SyncCounts => ({
   created: 0,
   updated: 0,
   skipped: 0,
   conflicts: 0,
+  linkedByPhone: 0,
+  cedulaOnly: 0,
 });
 
 const parseCounts = (value: unknown): SyncCounts => {
@@ -51,6 +65,8 @@ const parseCounts = (value: unknown): SyncCounts => {
     updated: Number(row.updated) || 0,
     skipped: Number(row.skipped) || 0,
     conflicts: Number(row.conflicts) || 0,
+    linkedByPhone: Number(row.linkedByPhone) || 0,
+    cedulaOnly: Number(row.cedulaOnly) || 0,
   };
 };
 
@@ -59,9 +75,9 @@ const addCounts = (left: SyncCounts, right: SyncCounts): SyncCounts => ({
   updated: left.updated + right.updated,
   skipped: left.skipped + right.skipped,
   conflicts: left.conflicts + right.conflicts,
+  linkedByPhone: left.linkedByPhone + right.linkedByPhone,
+  cedulaOnly: left.cedulaOnly + right.cedulaOnly,
 });
-
-const isBlank = (value: unknown) => !String(value ?? "").trim();
 
 const initialsFor = (name: string) =>
   name
@@ -106,7 +122,7 @@ const findBySaeId = async (
 ) => {
   const { data, error } = await supabase
     .from("clients")
-    .select("id, name, phone, zone, plan, account, cedula, sae_abonado_id, franquicia, organization_id")
+    .select(CLIENT_SELECT)
     .eq("sae_abonado_id", saeId)
     .limit(10);
 
@@ -121,7 +137,7 @@ const findByCedula = async (
 ) => {
   const { data, error } = await supabase
     .from("clients")
-    .select("id, name, phone, zone, plan, account, cedula, sae_abonado_id, franquicia, organization_id")
+    .select(CLIENT_SELECT)
     .eq("cedula", cedula)
     .limit(10);
 
@@ -129,81 +145,242 @@ const findByCedula = async (
   return ((data || []) as ClientRow[]).filter((row) => eligible(row, organizationId));
 };
 
+const dedupeClients = (rows: ClientRow[]) => {
+  const byId = new Map<number, ClientRow>();
+  for (const row of rows) byId.set(row.id, row);
+  return [...byId.values()];
+};
+
+const findByPhone = async (
+  supabase: SupabaseClient,
+  phone: string,
+  organizationId: string,
+) => {
+  const orFilter = buildPhoneOrFilter(["phone", "whatsapp_id"], phone);
+  if (!orFilter) return [];
+
+  const { data, error } = await supabase
+    .from("clients")
+    .select(CLIENT_SELECT)
+    .or(orFilter)
+    .limit(20);
+  if (error) throw new Error(error.message);
+
+  return ((data || []) as ClientRow[]).filter(
+    (row) =>
+      eligible(row, organizationId) &&
+      (phonesMatch(row.phone, phone) || phonesMatch(row.whatsapp_id, phone)),
+  );
+};
+
+const findByConversationPhone = async (
+  supabase: SupabaseClient,
+  phone: string,
+  organizationId: string,
+) => {
+  const orFilter = buildPhoneOrFilter(["customer_phone"], phone);
+  if (!orFilter) return [];
+
+  const { data, error } = await supabase
+    .from("conversations")
+    .select("client_id, customer_phone")
+    .not("client_id", "is", null)
+    .or(orFilter)
+    .limit(20);
+  if (error) throw new Error(error.message);
+
+  const ids = [
+    ...new Set(
+      (data || [])
+        .filter((row) => phonesMatch(String(row.customer_phone || ""), phone))
+        .map((row) => Number(row.client_id))
+        .filter((id) => Number.isInteger(id) && id > 0),
+    ),
+  ];
+  if (!ids.length) return [];
+
+  const loaded = await supabase.from("clients").select(CLIENT_SELECT).in("id", ids);
+  if (loaded.error) throw new Error(loaded.error.message);
+  return ((loaded.data || []) as ClientRow[]).filter((row) => eligible(row, organizationId));
+};
+
+const emptyResult = (
+  status: UpsertResult["status"],
+  extra?: Partial<UpsertResult>,
+): UpsertResult => ({
+  status,
+  linkedByPhone: false,
+  cedulaOnly: false,
+  message: null,
+  ...extra,
+});
+
+const insertClient = async (
+  supabase: SupabaseClient,
+  item: SaeAbonadoListItem,
+  organizationId: string,
+  phone: string | null,
+) => {
+  const name = String(item.nombreAbonado || "").trim();
+  const row = {
+    name,
+    phone,
+    zone: item.direccionServicio || "Sin asignar",
+    plan: "Sin asignar",
+    account: directoryAccountStatus(item.estado),
+    cedula: digitsOnly(item.cedula) || null,
+    sae_abonado_id: String(item.abonadoId || "").trim() || null,
+    franquicia: item.franquiciaNombre,
+    organization_id: organizationId,
+    color: "#4f8ef7",
+    bg: "rgba(79,142,247,.15)",
+    initials: initialsFor(name),
+  };
+
+  const { error } = await supabase.from("clients").insert(row);
+  if (!error) return emptyResult("created");
+  if (error.code === "23505") {
+    return emptyResult("conflict", {
+      message: "La cédula o el id SAE ya pertenecen a otro cliente",
+    });
+  }
+  if (String(error.message || "").toLowerCase().includes("phone")) {
+    const retry = await supabase.from("clients").insert({ ...row, phone: "" });
+    if (!retry.error) return emptyResult("created");
+    if (retry.error.code === "23505") {
+      return emptyResult("conflict", {
+        message: "La cédula o el id SAE ya pertenecen a otro cliente",
+      });
+    }
+    throw new Error(retry.error.message);
+  }
+  throw new Error(error.message);
+};
+
+const clearDirectoryShell = async (supabase: SupabaseClient, shellId: number) => {
+  const { error } = await supabase
+    .from("clients")
+    .update({ sae_abonado_id: null, cedula: null })
+    .eq("id", shellId);
+  if (error) throw new Error(error.message);
+};
+
+const deleteDirectoryShellIfOrphan = async (supabase: SupabaseClient, shellId: number) => {
+  const { count, error } = await supabase
+    .from("conversations")
+    .select("id", { count: "exact", head: true })
+    .eq("client_id", shellId);
+  if (error || count) return;
+  await supabase.from("clients").delete().eq("id", shellId);
+};
+
 const upsertAbonado = async (
   supabase: SupabaseClient,
   item: SaeAbonadoListItem,
   organizationId: string,
-): Promise<"created" | "updated" | "skipped" | "conflict"> => {
+  options?: { finalizePhone?: boolean },
+): Promise<UpsertResult> => {
   const name = String(item.nombreAbonado || "").trim();
   const cedula = digitsOnly(item.cedula);
   const saeId = String(item.abonadoId || "").trim();
-  if (!name) return "skipped";
-  if (!cedula && !saeId) return "skipped";
+  const phone = usableSaePhone(item);
+  if (!name || (!cedula && !saeId)) return emptyResult("skipped");
 
   const bySae = saeId ? await findBySaeId(supabase, saeId, organizationId) : [];
   const byCedula = cedula ? await findByCedula(supabase, cedula, organizationId) : [];
-  const saeClient = bySae[0] || null;
-  const cedulaClients = byCedula;
+  const byPhone = phone
+    ? dedupeClients([
+        ...(await findByPhone(supabase, phone, organizationId)),
+        ...(await findByConversationPhone(supabase, phone, organizationId)),
+      ])
+    : [];
 
-  if (saeClient && cedulaClients.some((client) => client.id !== saeClient.id)) {
-    return "conflict";
+  const decision = decideSaeDirectoryLink({
+    item,
+    bySae,
+    byCedula,
+    byPhone,
+    finalizePhone: Boolean(options?.finalizePhone),
+  });
+
+  if (decision.action === "skip") return emptyResult("skipped");
+  if (decision.action === "conflict") {
+    return emptyResult("conflict", { message: decision.message });
   }
-  if (!saeClient && cedulaClients.length > 1) return "conflict";
-
-  const existing = saeClient || cedulaClients[0] || null;
-  const franquicia = item.franquiciaNombre;
-  const account = directoryAccountStatus(item.estado);
-  const zone = item.direccionServicio || "Sin asignar";
-
-  if (!existing) {
-    const payload = {
-      name,
-      phone: null,
-      zone,
-      plan: "Sin asignar",
-      account,
-      cedula: cedula || null,
-      sae_abonado_id: saeId || null,
-      franquicia,
-      organization_id: organizationId,
-      color: "#4f8ef7",
-      bg: "rgba(79,142,247,.15)",
-      initials: initialsFor(name),
+  if (decision.action === "create") {
+    const created = await insertClient(supabase, item, organizationId, decision.phone);
+    return {
+      ...created,
+      cedulaOnly: created.status === "created" && decision.cedulaOnly,
     };
-    const { error } = await supabase.from("clients").insert(payload);
+  }
+
+  const existing =
+    [...bySae, ...byCedula, ...byPhone].find((row) => row.id === decision.clientId) || null;
+  if (!existing) return emptyResult("skipped");
+
+  const patch = buildDirectoryClientPatch(existing, item, organizationId, phone);
+  if (!Object.keys(patch).length && !decision.releaseShellId) {
+    return emptyResult("updated", {
+      linkedByPhone: decision.linkedByPhone,
+      cedulaOnly: decision.cedulaOnly,
+    });
+  }
+
+  if (decision.releaseShellId) {
+    await clearDirectoryShell(supabase, decision.releaseShellId);
+  }
+
+  if (Object.keys(patch).length) {
+    const { error } = await supabase.from("clients").update(patch).eq("id", existing.id);
     if (error) {
-      if (error.code === "23505") return "conflict";
-      if (String(error.message || "").toLowerCase().includes("phone")) {
-        const retry = await supabase.from("clients").insert({ ...payload, phone: "" });
-        if (retry.error) {
-          if (retry.error.code === "23505") return "conflict";
-          throw new Error(retry.error.message);
-        }
-        return "created";
+      if (decision.releaseShellId) {
+        await supabase
+          .from("clients")
+          .update({
+            sae_abonado_id: saeId || null,
+            cedula: cedula || null,
+          })
+          .eq("id", decision.releaseShellId);
+      }
+      if (error.code === "23505") {
+        return emptyResult("conflict", {
+          message: "La cédula o el id SAE ya pertenecen a otro cliente",
+        });
       }
       throw new Error(error.message);
     }
-    return "created";
   }
 
-  const next: Record<string, unknown> = {};
-  if (isBlank(existing.organization_id)) next.organization_id = organizationId;
-  if (isBlank(existing.name)) next.name = name;
-  if (isBlank(existing.cedula) && cedula) next.cedula = cedula;
-  if (isBlank(existing.zone)) next.zone = zone;
-  if (isBlank(existing.plan)) next.plan = "Sin asignar";
-  if (isBlank(existing.account)) next.account = account;
-  if (isBlank(existing.sae_abonado_id) && saeId) next.sae_abonado_id = saeId;
-  if (franquicia) next.franquicia = franquicia;
-
-  if (!Object.keys(next).length) return "updated";
-
-  const { error } = await supabase.from("clients").update(next).eq("id", existing.id);
-  if (error) {
-    if (error.code === "23505") return "conflict";
-    throw new Error(error.message);
+  if (decision.releaseShellId) {
+    await deleteDirectoryShellIfOrphan(supabase, decision.releaseShellId);
   }
-  return "updated";
+
+  return emptyResult("updated", {
+    linkedByPhone: decision.linkedByPhone,
+    cedulaOnly: decision.cedulaOnly,
+  });
+};
+
+const tallyAbonado = (
+  counts: SyncCounts,
+  errors: SyncError[],
+  item: SaeAbonadoListItem,
+  result: UpsertResult,
+) => {
+  if (result.status === "created") counts.created += 1;
+  else if (result.status === "updated") counts.updated += 1;
+  else if (result.status === "skipped") counts.skipped += 1;
+  else {
+    counts.conflicts += 1;
+    errors.push({
+      cedula: digitsOnly(item.cedula) || null,
+      sae_abonado_id: item.abonadoId,
+      message: result.message || "No se pudo guardar el abonado",
+    });
+  }
+  if (result.linkedByPhone) counts.linkedByPhone += 1;
+  if (result.cedulaOnly) counts.cedulaOnly += 1;
 };
 
 export const importSaeDirectoryPage = async (input: {
@@ -279,6 +456,7 @@ export const importSaeDirectoryPage = async (input: {
         runId,
         provider: "sae" as const,
         status: "done" as const,
+        phase: "list" as const,
         cursor: null,
         page: Number(data.page) || 0,
         done: true,
@@ -309,7 +487,161 @@ export const importSaeDirectoryPage = async (input: {
   }
 
   const cursor = String(input.cursor || "").trim();
+  const phoneAfterId = readPhonePassCursor(cursor);
   const pageCursor = !cursor || cursor === "start" ? null : cursor;
+
+  const destinationFor = (franquiciaNombre: string | null) => {
+    let destinationId = destinationOverride || input.organizationId;
+    if (!destinationOverride && franquiciaNombre) {
+      const child = children.find(
+        (candidate) =>
+          candidate.sae_franchise_name &&
+          saeFranchiseNamesMatch(String(candidate.sae_franchise_name), franquiciaNombre),
+      );
+      if (child?.id) destinationId = String(child.id);
+    }
+    return destinationId;
+  };
+
+  const organizationIds = () => {
+    const ids = new Set<string>([destinationOverride || input.organizationId]);
+    if (!destinationOverride) {
+      for (const child of children) {
+        if (child.id) ids.add(String(child.id));
+      }
+    }
+    return [...ids];
+  };
+
+  const persist = async (result: {
+    ok: boolean;
+    error?: string;
+    status: "done" | "incomplete" | "error";
+    phase: "list" | "phones";
+    cursor: string | null;
+    page: number;
+    done: boolean;
+    counts: SyncCounts;
+    errors: SyncError[];
+  }) => {
+    await input.supabase
+      .from("client_directory_sync_runs")
+      .update({
+        status: result.status,
+        cursor: result.cursor,
+        page: result.page,
+        counts: result.counts,
+        errors: result.errors,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", runId);
+
+    if (!result.ok) {
+      return {
+        ok: false as const,
+        error: result.error || "No se pudo importar el padrón",
+        runId,
+        provider: "sae" as const,
+        status: result.status,
+        phase: result.phase,
+        cursor: result.cursor,
+        page: result.page,
+        done: result.done,
+        counts: result.counts,
+        errors: result.errors,
+      };
+    }
+
+    return {
+      ok: true as const,
+      runId,
+      provider: "sae" as const,
+      status: result.status,
+      phase: result.phase,
+      cursor: result.cursor,
+      page: result.page,
+      done: result.done,
+      counts: result.counts,
+      errors: result.errors,
+    };
+  };
+
+  if (phoneAfterId !== null) {
+    const pageCounts = emptyCounts();
+    const pageErrors: SyncError[] = [];
+    let batch: ClientRow[] = [];
+    try {
+      batch = await loadClientsMissingPhone(
+        input.supabase,
+        organizationIds(),
+        phoneAfterId,
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "No se pudo leer clientes sin teléfono";
+      const errors = [...storedErrors, { cedula: null, sae_abonado_id: null, message }].slice(-100);
+      return persist({
+        ok: false,
+        error: message,
+        status: "error",
+        phase: "phones",
+        cursor: pageCursor,
+        page,
+        done: false,
+        counts: storedCounts,
+        errors,
+      });
+    }
+
+    for (const client of batch) {
+      if (!isSaeImportFranchise(client.franquicia)) {
+        pageCounts.skipped += 1;
+        continue;
+      }
+      const saeId = String(client.sae_abonado_id || "").trim();
+      if (!saeId) {
+        pageCounts.skipped += 1;
+        continue;
+      }
+
+      try {
+        const detail = await getSaeAbonado(connection.credentials, saeId);
+        const item = readDetailAbonado(detail, client);
+        if (item.franquiciaNombre && !isSaeImportFranchise(item.franquiciaNombre)) {
+          pageCounts.skipped += 1;
+          continue;
+        }
+        const destinationId = String(
+          client.organization_id || destinationOverride || input.organizationId,
+        );
+        const outcome = await upsertAbonado(input.supabase, item, destinationId, {
+          finalizePhone: true,
+        });
+        tallyAbonado(pageCounts, pageErrors, item, outcome);
+      } catch (error) {
+        pageCounts.conflicts += 1;
+        pageErrors.push({
+          cedula: digitsOnly(client.cedula) || null,
+          sae_abonado_id: saeId,
+          message: error instanceof Error ? error.message : "No se pudo leer el teléfono SAE",
+        });
+      }
+    }
+
+    const lastId = batch.length ? batch[batch.length - 1].id : phoneAfterId;
+    const done = batch.length < SAE_PHONE_PASS_BATCH;
+    const counts = addCounts(storedCounts, pageCounts);
+    const errors = [...storedErrors, ...pageErrors].slice(-100);
+    return persist({
+      ok: true,
+      status: done ? "done" : "incomplete",
+      phase: "phones",
+      cursor: done ? null : phonePassCursor(lastId),
+      page: page + 1,
+      done,
+      counts,
+      errors,
+    });
+  }
 
   let fetched: Awaited<ReturnType<typeof loadPage>>;
   try {
@@ -317,27 +649,17 @@ export const importSaeDirectoryPage = async (input: {
   } catch (error) {
     const message = error instanceof Error ? error.message : "No se pudo leer el padrón";
     const errors = [...storedErrors, { cedula: null, sae_abonado_id: null, message }].slice(-100);
-    await input.supabase
-      .from("client_directory_sync_runs")
-      .update({
-        status: "error",
-        cursor: pageCursor,
-        errors,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", runId);
-    return {
-      ok: false as const,
+    return persist({
+      ok: false,
       error: message,
-      runId,
-      provider: "sae" as const,
-      status: "error" as const,
+      status: "error",
+      phase: "list",
       cursor: pageCursor,
       page,
       done: false,
       counts: storedCounts,
       errors,
-    };
+    });
   }
 
   const pageCounts = emptyCounts();
@@ -347,29 +669,13 @@ export const importSaeDirectoryPage = async (input: {
     const item = readAbonado(raw);
     if (!isSaeImportFranchise(item.franquiciaNombre)) continue;
 
-    let destinationId = destinationOverride || input.organizationId;
-    if (!destinationOverride && item.franquiciaNombre) {
-      const child = children.find(
-        (candidate) =>
-          candidate.sae_franchise_name &&
-          saeFranchiseNamesMatch(String(candidate.sae_franchise_name), item.franquiciaNombre || ""),
-      );
-      if (child?.id) destinationId = String(child.id);
-    }
-
     try {
-      const outcome = await upsertAbonado(input.supabase, item, destinationId);
-      if (outcome === "created") pageCounts.created += 1;
-      else if (outcome === "updated") pageCounts.updated += 1;
-      else if (outcome === "skipped") pageCounts.skipped += 1;
-      else {
-        pageCounts.conflicts += 1;
-        pageErrors.push({
-          cedula: digitsOnly(item.cedula) || null,
-          sae_abonado_id: item.abonadoId,
-          message: "La cédula y el id SAE apuntan a clientes distintos",
-        });
-      }
+      const outcome = await upsertAbonado(
+        input.supabase,
+        item,
+        destinationFor(item.franquiciaNombre),
+      );
+      tallyAbonado(pageCounts, pageErrors, item, outcome);
     } catch (error) {
       pageCounts.conflicts += 1;
       pageErrors.push({
@@ -380,34 +686,56 @@ export const importSaeDirectoryPage = async (input: {
     }
   }
 
-  const nextCursor = fetched.pagination?.nextPageToken || null;
-  const done = !nextCursor;
+  const saeNext = fetched.pagination?.nextPageToken || null;
   const counts = addCounts(storedCounts, pageCounts);
   const errors = [...storedErrors, ...pageErrors].slice(-100);
-  const status = done ? "done" : "incomplete";
-  const nextPage = page + 1;
-
-  await input.supabase
-    .from("client_directory_sync_runs")
-    .update({
-      status,
-      cursor: nextCursor,
-      page: nextPage,
-      counts,
-      errors,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", runId);
-
-  return {
-    ok: true as const,
-    runId,
-    provider: "sae" as const,
-    status,
-    cursor: nextCursor,
-    page: nextPage,
-    done,
+  return persist({
+    ok: true,
+    status: "incomplete",
+    phase: "list",
+    cursor: saeNext || phonePassCursor(0),
+    page: page + 1,
+    done: false,
     counts,
     errors,
+  });
+};
+
+const loadClientsMissingPhone = async (
+  supabase: SupabaseClient,
+  organizationIds: string[],
+  afterId: number,
+) => {
+  let query = supabase
+    .from("clients")
+    .select(CLIENT_SELECT)
+    .not("sae_abonado_id", "is", null)
+    .or("phone.is.null,phone.eq.")
+    .gt("id", afterId)
+    .order("id", { ascending: true })
+    .limit(SAE_PHONE_PASS_BATCH);
+
+  query =
+    organizationIds.length === 1
+      ? query.eq("organization_id", organizationIds[0])
+      : query.in("organization_id", organizationIds);
+
+  const { data, error } = await query;
+  if (error) throw new Error(error.message);
+  return (data || []) as ClientRow[];
+};
+
+const readDetailAbonado = (payload: unknown, client: ClientRow): SaeAbonadoListItem => {
+  const wrapped =
+    payload && typeof payload === "object" && "data" in payload
+      ? (payload as { data?: unknown }).data
+      : null;
+  const item = readAbonado(wrapped ?? payload);
+  return {
+    ...item,
+    abonadoId: item.abonadoId || client.sae_abonado_id,
+    cedula: item.cedula || client.cedula,
+    nombreAbonado: item.nombreAbonado || client.name,
+    franquiciaNombre: item.franquiciaNombre || client.franquicia,
   };
 };

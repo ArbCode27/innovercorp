@@ -1,4 +1,5 @@
 import { SmartOltApiError, isRetryableSmartOltError } from "./errors";
+import { ONU_CATALOG_PAGE_SIZE, readOnuCatalogPage } from "./onu-match";
 import { readSmartOltFailure } from "./parse";
 
 export type SmartOltCredentials = {
@@ -122,6 +123,21 @@ export const postOnuBulkAction = async (
     },
     timeoutMs: asyncMode ? 20_000 : 25_000,
   });
+};
+
+/** Inventario paginado. `page_size` máximo de SmartOLT es 100. */
+export const getAllOnusDetails = async (credentials: SmartOltCredentials, page: number) => {
+  const params = new URLSearchParams({
+    page: String(Math.max(1, page)),
+    page_size: String(ONU_CATALOG_PAGE_SIZE),
+    fields: "unique_external_id,sn,name,olt_name,administrative_status",
+  });
+  const payload = await smartOltRequest(
+    credentials,
+    `/api/onu/get_all_onus_details?${params.toString()}`,
+    { timeoutMs: 30_000 },
+  );
+  return readOnuCatalogPage(payload, page);
 };
 
 export const postBulkTaskStatus = async (

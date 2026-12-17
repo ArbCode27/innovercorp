@@ -39,7 +39,14 @@ export const listClientOnus = async (
 
 export const linkClientOnu = async (
   supabase: SupabaseClient,
-  input: { organizationId: string; clientId: number; onuExternalId: string },
+  input: {
+    organizationId: string;
+    clientId: number;
+    onuExternalId: string;
+    sn?: string | null;
+    oltName?: string | null;
+    administrativeStatus?: string | null;
+  },
 ) => {
   const onuExternalId = assertOnuExternalId(input.onuExternalId);
   const { data: existing, error: readError } = await supabase
@@ -54,10 +61,17 @@ export const linkClientOnu = async (
   }
 
   const now = new Date().toISOString();
+  const details: Record<string, string | null> = {};
+  if (input.sn !== undefined) details.sn = input.sn;
+  if (input.oltName !== undefined) details.olt_name = input.oltName;
+  if (input.administrativeStatus !== undefined) {
+    details.administrative_status = input.administrativeStatus;
+  }
+
   if (existing) {
     const { data, error } = await supabase
       .from("client_onus")
-      .update({ client_id: input.clientId, updated_at: now })
+      .update({ client_id: input.clientId, updated_at: now, ...details })
       .eq("id", existing.id)
       .select("id, client_id, onu_external_id, sn, olt_name, administrative_status")
       .maybeSingle<ClientOnuRow>();
@@ -72,6 +86,7 @@ export const linkClientOnu = async (
       client_id: input.clientId,
       onu_external_id: onuExternalId,
       updated_at: now,
+      ...details,
     })
     .select("id, client_id, onu_external_id, sn, olt_name, administrative_status")
     .maybeSingle<ClientOnuRow>();

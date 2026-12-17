@@ -309,19 +309,25 @@ export const SaeIntegrationSettingsSection = ({
           cursor?: string | null;
           page?: number;
           done?: boolean;
-          counts?: { created: number; updated: number; skipped: number; conflicts: number };
+          phase?: "list" | "phones";
+          counts?: {
+            created: number;
+            updated: number;
+            skipped: number;
+            conflicts: number;
+            linkedByPhone: number;
+            cedulaOnly: number;
+          };
         };
         if (!response.ok) throw new Error(payload.error || "No se pudo importar");
         runId = payload.runId || runId;
         cursor = payload.cursor || null;
         const counts = payload.counts;
-        setImportLabel(
-          `Página ${payload.page || 0}: ${counts?.created || 0} nuevos, ${counts?.updated || 0} actualizados`,
-        );
+        const progress = `${counts?.created || 0} nuevos, ${counts?.updated || 0} actualizados, ${counts?.linkedByPhone || 0} por teléfono, ${counts?.cedulaOnly || 0} solo cédula, ${counts?.conflicts || 0} conflictos`;
+        const headline = payload.phase === "phones" ? "Teléfonos" : `Página ${payload.page || 0}`;
+        setImportLabel(`${headline}: ${progress}`);
         if (payload.done || !cursor) {
-          toast.success(
-            `Importación lista. ${counts?.created || 0} nuevos, ${counts?.updated || 0} actualizados.`,
-          );
+          toast.success(`Importación lista. ${progress}.`);
           break;
         }
       }
@@ -607,7 +613,9 @@ export const SaeIntegrationSettingsSection = ({
       {isAdmin ? (
         <div className="mt-5 space-y-2">
           <p className={`text-sm ${CRM_SURFACES.textMuted}`}>
-            Solo se importan los contratos de la franquicia {SAE_IMPORT_FRANCHISE}.
+            Solo se importan los contratos de la franquicia {SAE_IMPORT_FRANCHISE}. Si el
+            teléfono coincide, se completa esa ficha de WhatsApp. Si SAE no trae número, el
+            cliente queda identificado por su cédula.
           </p>
           <div className="flex flex-wrap gap-2">
             <Button
