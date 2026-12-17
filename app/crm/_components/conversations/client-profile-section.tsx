@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { digitsOnly, type SaeChatProfile as SaeProfile } from "@/lib/sae/contract";
 import { ClientOriginBadge } from "../shared/client-origin-badge";
 import { clientBillingOrigin } from "../../_lib/client-origin";
+import { ClientOnusSection } from "./client-onus-section";
 
 interface ClientProfileSectionProps {
   client: Client;
@@ -247,6 +248,8 @@ export const ClientProfileSection = ({
           {isLoadingSae && !saeProfile ? "Consultando SAE…" : planLabel}
         </p>
       </ProfileField>
+
+      <ClientOnusSection clientId={client.id} />
     </div>
   );
 };

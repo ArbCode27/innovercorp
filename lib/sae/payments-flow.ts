@@ -51,6 +51,8 @@ type SaePaymentResult = {
   payment: CrmPayment;
   error: string | null;
   alreadyInSae?: boolean;
+  /** True solo cuando este llamado acaba de registrar el pago en SAE. */
+  newlyConciliado?: boolean;
   detail?: SaePaymentErrorDetail | null;
 };
 
@@ -363,7 +365,7 @@ export const reconcilePaymentInSae = async (input: {
 
   if (currentSnapshot.conciliado_at) {
     if (!isFalseAlreadyRegisteredConciliado(payment.receipt_metadata)) {
-      return { ok: true, payment, error: null };
+      return { ok: true, payment, error: null, newlyConciliado: false, alreadyInSae: true };
     }
     console.info("[SAE] conciliar_retry_false_already_registered", {
       payment_id: payment.id,
@@ -471,7 +473,7 @@ export const reconcilePaymentInSae = async (input: {
         ? { bcv_rate: Number(cambioResolved.cambio), cambio: cambioResolved.cambio }
         : {}),
     });
-    return { ok: true, payment: updated, error: null };
+    return { ok: true, payment: updated, error: null, newlyConciliado: true };
   } catch (error) {
     const raw =
       error instanceof Error ? error.message : "La facturación rechazó la conciliación";

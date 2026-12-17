@@ -37,8 +37,10 @@ import {
   paymentApprovalNoticeMessage,
   postApprovePayment,
   postSaeReconcile,
+  reconcilePromiseDescription,
   SaeReconcileClientError,
 } from "../../_lib/reconcile-payment";
+import { PaymentPromisesPanel } from "./payment-promises-panel";
 import { BankStatementReconcileDialog } from "./bank-statement-reconcile-dialog";
 import {
   ReconcileProgressDialog,
@@ -109,6 +111,7 @@ export const PaymentsView = ({
     for (const client of clients) map.set(client.id, client);
     return map;
   }, [clients]);
+  const [section, setSection] = useState<"pagos" | "promesas">("pagos");
   const [searchTerm, setSearchTerm] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [dateRange, setDateRange] = useState<PaymentsDateRange>(DEFAULT_DATE_RANGE);
@@ -643,7 +646,9 @@ export const PaymentsView = ({
           }
           knownPayments.set(job.id, nextPayment);
           succeeded.add(job.id);
-          const notice = paymentApprovalNoticeMessage(approved);
+          const notice = [paymentApprovalNoticeMessage(approved), reconcilePromiseDescription(reconciled)]
+            .filter(Boolean)
+            .join(". ");
           if (showProgress) {
             setProgressItems((current) =>
               current.map((item) =>
@@ -660,6 +665,7 @@ export const PaymentsView = ({
           } else if (approved.clientNotified) {
             toast.success(
               `Pago de ${formatPaymentField(job.clientName)} conciliado y confirmado al cliente`,
+              notice ? { description: notice } : undefined,
             );
           } else if (notice) {
             toast.warning(`Pago de ${formatPaymentField(job.clientName)} conciliado y aprobado`, {
@@ -726,8 +732,10 @@ export const PaymentsView = ({
       handleSaePaymentUpdated(reconciled.payment);
       const approved = await handlePaymentAction(payment.id, "approve", { quiet: true });
       if (!approved) return;
+      const promiseText = reconcilePromiseDescription(reconciled);
       toast.success(
         `Pago de ${formatPaymentField(payment.client_name)} conciliado y aprobado`,
+        promiseText ? { description: promiseText } : undefined,
       );
       setApproveAccountPayment(null);
     } catch (reconcileError) {
@@ -831,9 +839,28 @@ export const PaymentsView = ({
             Pagos
           </h2>
           <p className={`text-sm ${CRM_SURFACES.textMuted}`}>
-            Bandeja de comprobantes: entran al registrarlos y se completan con la
-            extracción
+            {section === "promesas"
+              ? "Habilitación temporal de 48 horas después de conciliar un pago que cubre la mensualidad"
+              : "Bandeja de comprobantes: entran al registrarlos y se completan con la extracción"}
           </p>
+          <div className="mt-3 flex gap-2" role="tablist" aria-label="Sección de pagos">
+            <Button
+              type="button"
+              role="tab"
+              aria-selected={section === "pagos"}
+              variant={section === "pagos" ? "default" : "outline"}
+              onClick={() => setSection("pagos")}>
+              Pagos
+            </Button>
+            <Button
+              type="button"
+              role="tab"
+              aria-selected={section === "promesas"}
+              variant={section === "promesas" ? "default" : "outline"}
+              onClick={() => setSection("promesas")}>
+              Promesas
+            </Button>
+          </div>
         </div>
         <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
           {currentAgent ? (
@@ -887,6 +914,9 @@ export const PaymentsView = ({
         </div>
       </div>
 
+      {section === "promesas" ? (
+        <PaymentPromisesPanel />
+      ) : (
       <div className="space-y-5">
         <PaymentsStats total={total} counts={counts} />
         <PaymentsBankCards
@@ -970,6 +1000,7 @@ export const PaymentsView = ({
           </>
         )}
       </div>
+      )}
 
       <PaymentsExportDialog
         open={isExportDialogOpen}

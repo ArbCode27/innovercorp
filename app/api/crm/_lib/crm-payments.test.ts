@@ -264,6 +264,9 @@ describe("crm-payments status transitions approved_at column", () => {
     expect(captured.updatePayload?.status).toBe("APROBADO");
     expect(typeof captured.updatePayload?.approved_at).toBe("string");
     expect(captured.updatePayload?.approved_at).toBeTruthy();
+    const metadata = captured.updatePayload?.receipt_metadata as Record<string, unknown>;
+    expect(metadata.wispro_payment).toBeUndefined();
+    expect(metadata.manual_approval).toBe(true);
   });
 
   it("rejectCrmPayment clears approved_at column to null", async () => {

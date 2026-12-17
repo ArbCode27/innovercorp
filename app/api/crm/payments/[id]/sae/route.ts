@@ -7,6 +7,12 @@ import {
 } from "@/lib/sae/contract";
 import { presentSaePayment, reconcilePaymentInSae } from "@/lib/sae/payments-flow";
 import { loadOrganization, loadSaeCredentials } from "@/lib/sae/store";
+import {
+  promiseFailureNotice,
+  shouldStartPaymentPromise,
+  type PaymentPromiseNotice,
+} from "@/lib/smartolt/coverage";
+import { grantPaymentPromise } from "@/lib/smartolt/payment-promise";
 import { requireCrmSession } from "../../../_lib/crm-session";
 
 export const dynamic = "force-dynamic";
@@ -122,9 +128,30 @@ export const POST = async (
     );
   }
 
+  let promise: PaymentPromiseNotice | null = null;
+  if (shouldStartPaymentPromise(result)) {
+    try {
+      promise = await grantPaymentPromise(session.supabase, {
+        organizationId: session.organizationId,
+        payment: result.payment,
+        requestedBy: session.agent.id,
+      });
+    } catch (error) {
+      console.error(
+        "[PROMISE] grant_failed",
+        error instanceof Error ? error.message : error,
+      );
+      promise = promiseFailureNotice(
+        error instanceof Error ? error.message : "onu_enable_failed",
+      );
+    }
+  }
+
   return NextResponse.json({
     ok: true,
     payment: presented,
     already_in_sae: Boolean(result.alreadyInSae),
+    newly_conciliado: Boolean(result.newlyConciliado),
+    promise,
   });
 };

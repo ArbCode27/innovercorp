@@ -393,7 +393,6 @@ const listQuerySchema = z.object({
 const patchSchema = z.object({
   id: z.string().uuid(),
   action: z.enum(["approve", "reject", "approve_manual"]),
-  skip_wispro: z.boolean().optional(),
   manual_note: z.string().trim().max(500).optional(),
   /** Required: advisor reviewing the payment (owns the client chat after review). */
   agent_id: z.coerce
@@ -634,12 +633,10 @@ export async function PATCH(req: NextRequest) {
       });
     }
 
-    const isManualApproval =
+    if (
       parsed.data.action === "approve" ||
-      parsed.data.action === "approve_manual" ||
-      Boolean(parsed.data.skip_wispro);
-
-    if (isManualApproval) {
+      parsed.data.action === "approve_manual"
+    ) {
       if (currentPayment.status === "RECIBIDO") {
         return NextResponse.json(
           { error: "El comprobante aún no tiene todos los datos para aprobarlo" },

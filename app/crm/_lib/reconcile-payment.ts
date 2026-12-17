@@ -2,6 +2,10 @@ import {
   isFalseAlreadyRegisteredConciliado,
   readSaePaymentSnapshot,
 } from "@/lib/sae/contract";
+import {
+  paymentPromiseNoticeText,
+  type PaymentPromiseNotice,
+} from "@/lib/smartolt/coverage";
 import type { CrmPayment } from "./payments";
 
 /** Listo para POST /api/crm/payments/:id/sae action=conciliar (solo /v1/pagos/conciliados). */
@@ -21,6 +25,8 @@ export const isPaymentReadyToReconcile = (payment: {
 export type SaeReconcileClientResult = {
   payment: CrmPayment;
   alreadyInSae: boolean;
+  newlyConciliado: boolean;
+  promise: PaymentPromiseNotice | null;
 };
 
 export type SaeReconcileRequestSnapshot = {
@@ -100,6 +106,8 @@ export const postSaeReconcile = async (input: {
     error?: string;
     payment?: CrmPayment;
     already_in_sae?: boolean;
+    newly_conciliado?: boolean;
+    promise?: PaymentPromiseNotice | null;
     sae_raw?: string | null;
     reason_code?: string | null;
     request?: SaeReconcileRequestSnapshot | null;
@@ -117,8 +125,13 @@ export const postSaeReconcile = async (input: {
   return {
     payment: payload.payment,
     alreadyInSae: Boolean(payload.already_in_sae),
+    newlyConciliado: Boolean(payload.newly_conciliado),
+    promise: payload.promise || null,
   };
 };
+
+export const reconcilePromiseDescription = (result: Pick<SaeReconcileClientResult, "promise">) =>
+  paymentPromiseNoticeText(result.promise);
 
 export type ApprovePaymentClientResult = {
   payment: CrmPayment;

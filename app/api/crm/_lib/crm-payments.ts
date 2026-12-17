@@ -961,56 +961,22 @@ export const approveCrmPayment = async (
   supabase: SupabaseClient,
   input: {
     payment: CrmPayment;
-    wisproPayment?: {
-      id: string;
-      state: string | null;
-      payment_date: string;
-      amount: number;
-      transaction_code: string | null;
-      raw: unknown;
-    } | null;
     manualApproval?: boolean;
     manualNote?: string;
   },
 ) => {
-  const wisproPaymentData = input.wisproPayment
-    ? {
-        id: input.wisproPayment.id,
-        state: input.wisproPayment.state,
-        amount: input.wisproPayment.amount,
-        payment_date: input.wisproPayment.payment_date,
-        transaction_code: input.wisproPayment.transaction_code,
-        response: input.wisproPayment.raw,
-        registered_at: new Date().toISOString(),
-      }
-    : input.manualApproval
-      ? {
-          id: "manual",
-          state: "manual",
-          amount: Number(input.payment.amount) || 0,
-          payment_date: input.payment.payment_date,
-          transaction_code: input.payment.transaction_code,
-          response: {
-            note:
-              input.manualNote ||
-              "Aprobado manualmente en CRM (sin envío a SAE)",
-          },
-          registered_at: new Date().toISOString(),
-        }
-      : null;
-
   const approvedAt = new Date().toISOString();
   const nextMetadata: Record<string, unknown> = {
     ...(input.payment.receipt_metadata || {}),
     approved_at: approvedAt,
   };
 
-  if (wisproPaymentData) {
-    nextMetadata.wispro_payment = wisproPaymentData;
-  }
   if (input.manualApproval) {
     nextMetadata.manual_approval = true;
     nextMetadata.manual_approved_at = approvedAt;
+    if (input.manualNote?.trim()) {
+      nextMetadata.manual_note = input.manualNote.trim();
+    }
   }
 
   const { data, error } = await supabase

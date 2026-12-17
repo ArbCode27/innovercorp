@@ -22,6 +22,7 @@ import { AiRecoverySettingsSection } from "./ai-recovery-settings-section";
 import { AppearanceSettingsSection } from "./appearance-settings-section";
 import { PaymentApprovalSettingsSection } from "./payment-approval-settings-section";
 import { SaeIntegrationSettingsSection } from "./sae-integration-settings-section";
+import { SmartOltIntegrationSettingsSection } from "./smartolt-integration-settings-section";
 import { useCrmAppearance } from "../shell/crm-appearance-provider";
 import type { AiRecoveryMessages } from "../../_lib/ai-recovery-messages";
 import type { CrmAccentId, CrmColorMode } from "../../_lib/crm-accents";
@@ -175,6 +176,10 @@ export const SettingsView = ({
 
       <div className="flex w-full flex-col gap-4">
         <SaeIntegrationSettingsSection
+          currentAgent={currentAgent}
+          isAdmin={isAdmin}
+        />
+        <SmartOltIntegrationSettingsSection
           currentAgent={currentAgent}
           isAdmin={isAdmin}
         />

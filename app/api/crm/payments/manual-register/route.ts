@@ -246,12 +246,10 @@ export async function POST(req: NextRequest) {
       ? trimmedRef.replace(/[^a-zA-Z0-9_-]/g, "")
       : trimmedRef.replace(/\D/g, "") || trimmedRef.replace(/[^a-zA-Z0-9_-]/g, "");
 
-    let wisproPaymentResult: unknown = null;
     let externalPaymentId: string | null = null;
     let externalApiStatus: number | null = null;
     const approve = approveInCrm ?? registerInWispro ?? true;
     let paymentStatus = approve ? "APROBADO" : "EN_PROCESO";
-    const wisproInvoiceMatchMeta: Record<string, unknown> | null = null;
 
     // 5. Upsert into crm_payments
     let existingPaymentQuery: { data: { id: string; receipt_metadata?: Record<string, unknown> | null } | null } = { data: null };
@@ -295,8 +293,6 @@ export async function POST(req: NextRequest) {
             sae_registro_error: null,
           }
         : {}),
-      wispro_payment: wisproPaymentResult,
-      wispro_invoice_match: wisproInvoiceMatchMeta,
       ...(isApproved ? { approved_at: nowIso } : {}),
     };
 
@@ -417,7 +413,7 @@ export async function POST(req: NextRequest) {
         .eq("id", messageData.id);
     }
 
-    // 7. If notifyClient and registerInWispro, send WhatsApp notice
+    // 7. Si el pago quedó aprobado, avisar al cliente por WhatsApp.
     if (approve && resolvedConversationId) {
       try {
         const settings = await getCrmSettings(supabase);
@@ -468,7 +464,6 @@ export async function POST(req: NextRequest) {
       payment: savedPaymentRecord,
       status: paymentStatus,
       approvedInCrm: approve,
-      wisproPayment: wisproPaymentResult,
       amountUsd,
       amountBs,
       bank: normalizedBank,
