@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   formatSubscriberLog,
+  looksLikeCedulaQuery,
   subscriberNumbersMatch,
   subscriberQueryAttempts,
 } from "./subscriber-number";
@@ -9,6 +10,13 @@ describe("número de abonado", () => {
   it("busca CU001625 por el código y por sus dígitos", () => {
     expect(subscriberQueryAttempts("CU001625")).toEqual(["CU001625", "001625", "1625"]);
     expect(subscriberQueryAttempts("cu-001625")).toEqual(["CU001625", "001625", "1625"]);
+  });
+
+  it("reconoce una cédula y la distingue del número de abonado", () => {
+    expect(looksLikeCedulaQuery("30789092")).toBe(true);
+    expect(looksLikeCedulaQuery("V-30789092")).toBe(true);
+    expect(looksLikeCedulaQuery("CU001565")).toBe(false);
+    expect(looksLikeCedulaQuery("1625")).toBe(false);
   });
 
   it("considera igual el código visible y el número sin ceros", () => {

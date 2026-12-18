@@ -1,4 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { claimWhatsappIdentity } from "@/app/crm/_lib/client-identity";
+import { collapseOpenThreadsForPhone } from "@/app/crm/_lib/conversation-thread";
 import { getColorByIndex, getInitials } from "@/app/crm/_lib/formatters";
 import {
   digitsOnly,
@@ -13,6 +15,7 @@ import {
   type SaeCredentials,
 } from "./contract";
 import { SaeApiError, saeRequest, searchSaeAbonados } from "./http";
+import { isMissingNroContratoColumn, withoutNroContrato } from "./nro-contrato";
 import { loadSaeCredentials } from "./store";
 
 export type SaeIdentifyResult = {
@@ -181,7 +184,14 @@ const insertClient = async (
     initials: getInitials(name),
   };
 
-  const first = await supabase.from("clients").insert(payload).select("id").single<{ id: number }>();
+  let first = await supabase.from("clients").insert(payload).select("id").single<{ id: number }>();
+  if (first.error && isMissingNroContratoColumn(first.error.message)) {
+    first = await supabase
+      .from("clients")
+      .insert(withoutNroContrato(payload))
+      .select("id")
+      .single<{ id: number }>();
+  }
   if (!first.error && first.data) return first.data.id;
   if (String(first.error?.message || "").toLowerCase().includes("phone")) {
     const retry = await supabase
@@ -199,12 +209,37 @@ const attachConversation = async (
   supabase: SupabaseClient,
   conversationId: number,
   clientId: number,
+  whatsappPhone?: string | null,
 ) => {
   const { error } = await supabase
     .from("conversations")
     .update({ client_id: clientId, updated_at: new Date().toISOString() })
     .eq("id", conversationId);
   if (error) throw new Error(error.message);
+
+  const phone = String(whatsappPhone || "").trim();
+  if (!phone) return;
+
+  const { data: client } = await supabase
+    .from("clients")
+    .select("*")
+    .eq("id", clientId)
+    .maybeSingle();
+  if (client) {
+    try {
+      await claimWhatsappIdentity(supabase, client, phone);
+    } catch (claimError) {
+      console.warn("[SAE_IDENTIFY] whatsapp_claim_failed", {
+        clientId,
+        error: claimError instanceof Error ? claimError.message : "unknown_error",
+      });
+    }
+  }
+
+  await collapseOpenThreadsForPhone(supabase, phone, {
+    preferredId: conversationId,
+    clientId,
+  });
 };
 
 const readDebt = async (credentials: SaeCredentials, person: SaeAbonadoListItem) => {
@@ -246,7 +281,14 @@ export const linkChosenSaeAbonado = async (input: {
     if (cedula) patch.cedula = cedula;
     if (person.franquiciaNombre) patch.franquicia = person.franquiciaNombre;
     if (!Object.keys(patch).length) return;
-    const { error } = await input.supabase.from("clients").update(patch).eq("id", row.id);
+    let { error } = await input.supabase.from("clients").update(patch).eq("id", row.id);
+    if (error && isMissingNroContratoColumn(error.message)) {
+      const retry = await input.supabase
+        .from("clients")
+        .update(withoutNroContrato(patch))
+        .eq("id", row.id);
+      error = retry.error;
+    }
     if (error && !String(error.message || "").toLowerCase().includes("whatsapp")) {
       const { whatsapp_id: _whatsapp, phone: _phone, ...withoutIdentity } = patch;
       void _whatsapp;
@@ -285,7 +327,12 @@ export const linkChosenSaeAbonado = async (input: {
   }
 
   if (input.conversationId && clientId) {
-    await attachConversation(input.supabase, input.conversationId, clientId);
+    await attachConversation(
+      input.supabase,
+      input.conversationId,
+      clientId,
+      input.phone,
+    );
   }
 
   return { clientId, created, cedula: cedula || null, name: String(person.nombreAbonado || "").trim() || null };
@@ -366,7 +413,14 @@ export const identifySaeClientByCedula = async (input: {
     clientId = current.id;
     const patch = fillExisting(current, person, connection.organizationId, phone);
     if (Object.keys(patch).length) {
-      const { error } = await input.supabase.from("clients").update(patch).eq("id", current.id);
+      let { error } = await input.supabase.from("clients").update(patch).eq("id", current.id);
+      if (error && isMissingNroContratoColumn(error.message)) {
+        const retry = await input.supabase
+          .from("clients")
+          .update(withoutNroContrato(patch))
+          .eq("id", current.id);
+        error = retry.error;
+      }
       if (error && !String(error.message || "").toLowerCase().includes("whatsapp")) {
         const { whatsapp_id: _whatsapp, phone: _phone, ...withoutIdentity } = patch;
         void _whatsapp;
@@ -386,7 +440,12 @@ export const identifySaeClientByCedula = async (input: {
     created = true;
   }
 
-  await attachConversation(input.supabase, input.conversationId, clientId);
+  await attachConversation(
+    input.supabase,
+    input.conversationId,
+    clientId,
+    input.whatsappId || input.conversationPhone || phone,
+  );
   const debt = await readDebt(connection.credentials, person);
   const status = saeContractStatus(person.estado);
   const account = directoryAccountStatus(person.estado);

@@ -5,7 +5,13 @@ import {
   claimWhatsappIdentity,
   findExistingClientForWhatsapp,
 } from "@/app/crm/_lib/client-identity";
+import {
+  collapseOpenThreads,
+  listOpenConversationsForPhone,
+  type OpenThread,
+} from "@/app/crm/_lib/conversation-thread";
 import { normalizeStorageMimeType } from "../_lib/media-mime";
+import { phonesMatch } from "@/lib/phone-match";
 import {
   maskWhatsAppPhone,
   parseWhatsAppStatusErrors,
@@ -405,17 +411,35 @@ const findOrCreateActiveConversation = async (
   phoneNumberId: string | null,
   customerPhone: string,
 ): Promise<{ conversation: Record<string, unknown>; created: boolean }> => {
-  const existing = await findActiveConversation(supabase, clientId);
-  if (existing) {
+  const byPhone = customerPhone
+    ? await listOpenConversationsForPhone(supabase, customerPhone)
+    : [];
+  const byClient = await findActiveConversation(supabase, clientId);
+  const openThreads = [...byPhone];
+  const clientPhone = String(byClient?.customer_phone || "").trim();
+  const samePhone =
+    Boolean(byClient) &&
+    (!clientPhone || !customerPhone || phonesMatch(clientPhone, customerPhone));
+  if (byClient && samePhone && !openThreads.some((row) => row.id === Number(byClient.id))) {
+    openThreads.push(byClient as OpenThread);
+  }
+
+  if (openThreads.length) {
+    const collapsed =
+      openThreads.length > 1
+        ? await collapseOpenThreads(supabase, openThreads)
+        : openThreads[0];
+    const existing = (collapsed || openThreads[0]) as Record<string, unknown>;
     const patched = await patchConversationPhoneIfNeeded(
       supabase,
-      existing as Record<string, unknown>,
+      existing,
       customerPhone,
     );
     console.log(`${WEBHOOK_LOG_PREFIX} active_conversation_found`, {
       conversationId: patched.id,
       clientId,
       status: patched.status,
+      merged: openThreads.length > 1 ? openThreads.length : 0,
     });
     return { conversation: patched, created: false };
   }
@@ -455,7 +479,10 @@ const findOrCreateActiveConversation = async (
 
   // Race: another webhook created the active conversation first.
   if (isUniqueViolation(createConversationError)) {
-    const raced = await findActiveConversation(supabase, clientId);
+    const racedByPhone = customerPhone
+      ? await listOpenConversationsForPhone(supabase, customerPhone)
+      : [];
+    const raced = racedByPhone[0] || (await findActiveConversation(supabase, clientId));
     if (raced) {
       const patched = await patchConversationPhoneIfNeeded(
         supabase,

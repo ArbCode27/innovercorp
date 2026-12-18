@@ -46,7 +46,7 @@ export const saeLinkService = {
     const trimmed = input.query.trim();
     const digits = trimmed.replace(/\D/g, "");
     if (digits.length < 3) {
-      throw new Error("Ingresa el número de abonado, por ejemplo CU001625.");
+      throw new Error("Ingresa el número de abonado o la cédula, por ejemplo CU001625.");
     }
     const body: Record<string, string | number> = {
       agent_id: input.agentId,

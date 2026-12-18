@@ -1,4 +1,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { readAbonado } from "@/lib/sae/contract";
+import { getSaeAbonado } from "@/lib/sae/http";
+import { isMissingNroContratoColumn } from "@/lib/sae/nro-contrato";
+import { loadSaeCredentials } from "@/lib/sae/store";
 import { getAllOnusDetails } from "./http";
 import {
   ONU_CATALOG_PAGE_SIZE,
@@ -11,6 +15,9 @@ import {
 } from "./onu-match";
 import { linkClientOnu } from "./onus";
 import { loadSmartOltCredentials } from "./store";
+
+/** Menos clientes por tanda: cada uno puede pedir su número a SAE. */
+const ONU_MATCH_BATCH = 40;
 
 export type OnuLinkStatus = "pendiente" | "vinculado" | "no_encontrado" | "conflicto";
 export type OnuLinkPhase = "enqueue" | "catalog" | "match";
@@ -157,7 +164,7 @@ const enqueueClients = async (
 ) => {
   const { data, error } = await supabase
     .from("clients")
-    .select("id, name, nro_contrato, sae_abonado_id")
+    .select("id, name, sae_abonado_id")
     .eq("organization_id", organizationId)
     .gt("id", afterId)
     .order("id", { ascending: true })
@@ -166,7 +173,6 @@ const enqueueClients = async (
   const clients = (data || []) as {
     id: number;
     name: string | null;
-    nro_contrato: string | null;
     sae_abonado_id: string | null;
   }[];
   if (!clients.length) return { scanned: 0, lastId: afterId };
@@ -205,7 +211,6 @@ const enqueueClients = async (
         status: "pendiente",
         name_key: subscriberOnuKey(
           clientSubscriberCode({
-            nroContrato: client.nro_contrato,
             saeAbonadoId: client.sae_abonado_id,
           }),
         ),
@@ -354,7 +359,9 @@ const countSiblings = async (
 type PendingClient = {
   clientId: number;
   name: string | null;
+  saeAbonadoId: string | null;
   subscriberNumber: string | null;
+  resolveError: string | null;
 };
 
 type MatchLog = OnuLinkLog;
@@ -381,6 +388,59 @@ const linkLog = (input: {
   };
 };
 
+const readSaeDetailNumber = (payload: unknown) => {
+  const wrapped =
+    payload && typeof payload === "object" && "data" in payload
+      ? (payload as { data?: unknown }).data
+      : null;
+  return String(readAbonado(wrapped ?? payload).nroContrato || "").trim() || null;
+};
+
+const rememberSubscriberNumber = async (
+  supabase: SupabaseClient,
+  clientId: number,
+  subscriberNumber: string,
+) => {
+  const { error } = await supabase
+    .from("clients")
+    .update({ nro_contrato: subscriberNumber })
+    .eq("id", clientId);
+  if (error && !isMissingNroContratoColumn(error.message)) return;
+};
+
+const fillSubscriberNumbers = async (
+  supabase: SupabaseClient,
+  organizationId: string,
+  pending: PendingClient[],
+) => {
+  const missing = pending.filter((client) => !client.subscriberNumber && client.saeAbonadoId);
+  if (!missing.length) return;
+
+  const loaded = await loadSaeCredentials(supabase, organizationId);
+  if (!loaded.credentials || loaded.row?.status !== "connected") {
+    for (const client of missing) client.resolveError = "SAE no está conectado";
+    return;
+  }
+
+  await mapPool(missing, 6, async (client) => {
+    const saeId = String(client.saeAbonadoId || "").trim();
+    if (!saeId) return;
+    try {
+      const detail = await getSaeAbonado(loaded.credentials!, saeId);
+      const number = readSaeDetailNumber(detail);
+      if (!number) {
+        client.resolveError = "SAE no devolvió el número de abonado";
+        return;
+      }
+      client.subscriberNumber = number;
+      await rememberSubscriberNumber(supabase, client.clientId, number);
+    } catch (error) {
+      client.resolveError =
+        error instanceof Error ? error.message : "No se pudo leer el número en SAE";
+    }
+  });
+};
+
 const matchBatch = async (
   supabase: SupabaseClient,
   organizationId: string,
@@ -388,12 +448,12 @@ const matchBatch = async (
 ) => {
   const { data, error } = await supabase
     .from("smartolt_onu_link_items")
-    .select("client_id, clients(name, nro_contrato, sae_abonado_id)")
+    .select("client_id, name_key, clients(name, sae_abonado_id)")
     .eq("organization_id", organizationId)
     .eq("status", "pendiente")
     .gt("client_id", afterId)
     .order("client_id", { ascending: true })
-    .limit(ONU_LINK_BATCH);
+    .limit(ONU_MATCH_BATCH);
   if (error) throw new Error(error.message);
 
   const pending: PendingClient[] = [];
@@ -403,21 +463,22 @@ const matchBatch = async (
     const client = Array.isArray(row.clients) ? row.clients[0] : row.clients;
     const record = client && typeof client === "object" ? client : null;
     const name = record && "name" in record && record.name ? String(record.name) : null;
-    const nroContrato =
-      record && "nro_contrato" in record && record.nro_contrato
-        ? String(record.nro_contrato)
-        : null;
     const saeAbonadoId =
       record && "sae_abonado_id" in record && record.sae_abonado_id
         ? String(record.sae_abonado_id)
         : null;
+    const storedKey = looksLikeSubscriberCode(row.name_key) ? String(row.name_key) : null;
     pending.push({
       clientId,
       name,
-      subscriberNumber: clientSubscriberCode({ nroContrato, saeAbonadoId }),
+      saeAbonadoId,
+      subscriberNumber: clientSubscriberCode({ saeAbonadoId }) || storedKey,
+      resolveError: null,
     });
   }
   if (!pending.length) return { scanned: 0, lastId: afterId, logs: [] as MatchLog[] };
+
+  await fillSubscriberNumbers(supabase, organizationId, pending);
 
   const ownedResult = await supabase
     .from("client_onus")
@@ -487,6 +548,24 @@ const matchBatch = async (
           subscriber: client.subscriberNumber,
           name: client.name,
           outcome: "vinculada",
+        }),
+      );
+      return;
+    }
+
+    if (!client.subscriberNumber && client.resolveError) {
+      updates.push({
+        clientId: client.clientId,
+        status: "no_encontrado",
+        onuExternalIds: [],
+        message: client.resolveError,
+      });
+      logs.push(
+        linkLog({
+          subscriber: client.saeAbonadoId,
+          name: client.name,
+          outcome: "no encontrada",
+          detail: client.resolveError,
         }),
       );
       return;
@@ -719,7 +798,7 @@ export const advanceOnuLinkRun = async (input: {
     }
 
     const matched = await matchBatch(input.supabase, input.organizationId, cursorValue);
-    const finished = matched.scanned < ONU_LINK_BATCH;
+    const finished = matched.scanned < ONU_MATCH_BATCH;
     const saved = await persist({
       status: finished ? "done" : "incomplete",
       phase: "match",
@@ -781,7 +860,7 @@ export const listOnuLinkItems = async (input: {
   const { data, error, count } = await input.supabase
     .from("smartolt_onu_link_items")
     .select(
-      "client_id, status, onu_external_ids, message, clients(name, cedula, nro_contrato, sae_abonado_id)",
+      "client_id, status, name_key, onu_external_ids, message, clients(name, cedula, sae_abonado_id)",
       {
       count: "exact",
     })
@@ -798,16 +877,14 @@ export const listOnuLinkItems = async (input: {
       clientId: Number(row.client_id),
       name: record && "name" in record && record.name ? String(record.name) : null,
       cedula: record && "cedula" in record && record.cedula ? String(record.cedula) : null,
-      subscriberNumber: clientSubscriberCode({
-        nroContrato:
-          record && "nro_contrato" in record && record.nro_contrato
-            ? String(record.nro_contrato)
-            : null,
-        saeAbonadoId:
-          record && "sae_abonado_id" in record && record.sae_abonado_id
-            ? String(record.sae_abonado_id)
-            : null,
-      }),
+      subscriberNumber:
+        clientSubscriberCode({
+          saeAbonadoId:
+            record && "sae_abonado_id" in record && record.sae_abonado_id
+              ? String(record.sae_abonado_id)
+              : null,
+        }) ||
+        (looksLikeSubscriberCode(row.name_key) ? String(row.name_key).toUpperCase() : null),
       status,
       onuExternalIds: Array.isArray(row.onu_external_ids)
         ? row.onu_external_ids.map((id) => String(id))

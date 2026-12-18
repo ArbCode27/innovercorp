@@ -21,6 +21,7 @@ import {
   type DirectoryLinkClient,
 } from "./directory-link";
 import { getSaeAbonado, searchSaeAbonados, type SaeCredentials } from "./http";
+import { isMissingNroContratoColumn, withoutNroContrato } from "./nro-contrato";
 import { formatSubscriberLog, subscriberLabel } from "./subscriber-number";
 import { listChildFranchises, loadOrganization, loadSaeCredentials } from "./store";
 
@@ -278,7 +279,11 @@ const insertClient = async (
     initials: initialsFor(name),
   };
 
-  const { error } = await supabase.from("clients").insert(row);
+  let { error } = await supabase.from("clients").insert(row);
+  if (error && isMissingNroContratoColumn(error.message)) {
+    const retry = await supabase.from("clients").insert(withoutNroContrato(row));
+    error = retry.error;
+  }
   if (!error) return emptyResult("created");
   if (error.code === "23505") {
     return emptyResult("conflict", {
@@ -286,7 +291,8 @@ const insertClient = async (
     });
   }
   if (String(error.message || "").toLowerCase().includes("phone")) {
-    const retry = await supabase.from("clients").insert({ ...row, phone: "" });
+    const base = isMissingNroContratoColumn(error.message) ? withoutNroContrato(row) : row;
+    const retry = await supabase.from("clients").insert({ ...base, phone: "" });
     if (!retry.error) return emptyResult("created");
     if (retry.error.code === "23505") {
       return emptyResult("conflict", {
@@ -373,7 +379,14 @@ const upsertAbonado = async (
   }
 
   if (Object.keys(patch).length) {
-    const { error } = await supabase.from("clients").update(patch).eq("id", existing.id);
+    let { error } = await supabase.from("clients").update(patch).eq("id", existing.id);
+    if (error && isMissingNroContratoColumn(error.message)) {
+      const retry = await supabase
+        .from("clients")
+        .update(withoutNroContrato(patch))
+        .eq("id", existing.id);
+      error = retry.error;
+    }
     if (error) {
       if (decision.releaseShellId) {
         await supabase

@@ -109,7 +109,7 @@ export const SaeLinkDialog = ({
     event?.preventDefault();
     const normalized = query.trim();
     if (!normalized) {
-      setError("Ingresa el número de abonado, por ejemplo CU001625");
+      setError("Ingresa el número de abonado o la cédula, por ejemplo CU001625");
       return;
     }
 
@@ -127,7 +127,7 @@ export const SaeLinkDialog = ({
       setResults(searchResults);
       setHasSearched(true);
       if (!searchResults.length) {
-        const message = `${normalized} · no se encontró en la franquicia CUA`;
+        const message = `${normalized} · no se encontró por abonado ni por cédula en la franquicia CUA`;
         setError(message);
         pushLog("error", message);
       } else {
@@ -187,8 +187,8 @@ export const SaeLinkDialog = ({
             </DialogTitle>
             <DialogDescription className={CRM_SURFACES.textMuted}>
               {isRelink
-                ? "Busca por número de abonado, por ejemplo CU001625. El chat de WhatsApp se mantiene; solo se actualiza la ficha SAE."
-                : "Busca el abonado por su número, por ejemplo CU001625, y asócialo a la conversación activa."}
+                ? "Busca por número de abonado o cédula, por ejemplo CU001625. El chat de WhatsApp se mantiene; solo se actualiza la ficha SAE."
+                : "Busca el abonado por su número o cédula, por ejemplo CU001625, y asócialo a la conversación activa."}
             </DialogDescription>
           </DialogHeader>
 
@@ -208,14 +208,14 @@ export const SaeLinkDialog = ({
               <label
                 htmlFor="sae-client-query"
                 className={`text-xs font-medium uppercase tracking-wide ${CRM_SURFACES.textLabel}`}>
-                Número de abonado
+                Número de abonado o cédula
               </label>
               <div className="flex gap-2">
                 <Input
                   id="sae-client-query"
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
-                  placeholder="Ej: CU001625"
+                  placeholder="Ej: CU001625 o 12345678"
                   autoComplete="off"
                   disabled={isSearching || isAssociating}
                 />

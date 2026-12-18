@@ -7,7 +7,7 @@ import {
   validateSaeSearchInput,
 } from "@/lib/sae/contract";
 import { searchSaeAbonados } from "@/lib/sae/http";
-import { searchFranchiseSubscriber } from "@/lib/sae/subscriber-number";
+import { searchSaeLinkCandidates } from "@/lib/sae/link-search";
 import { loadSaeCredentials } from "@/lib/sae/store";
 import { requireCrmSession } from "../../_lib/crm-session";
 
@@ -56,7 +56,12 @@ export const POST = async (request: NextRequest) => {
   try {
     const franchise = parsed.data.franquiciaNombre?.trim() || SAE_IMPORT_FRANCHISE;
     if (criteria.nroContrato && !criteria.cedula && !criteria.nombre && !criteria.nroCuentaPago) {
-      const matches = await searchFranchiseSubscriber(loaded.credentials, criteria.nroContrato);
+      const matches = await searchSaeLinkCandidates({
+        credentials: loaded.credentials,
+        query: criteria.nroContrato,
+        supabase: session.supabase,
+        organizationId: session.organizationId,
+      });
       return NextResponse.json({
         success: true,
         data: matches,

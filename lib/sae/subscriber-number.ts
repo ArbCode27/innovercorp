@@ -1,4 +1,6 @@
 import {
+  digitsOnly,
+  isSaeImportFranchise,
   keepAbonadoForFranchise,
   readAbonado,
   SAE_IMPORT_FRANCHISE,
@@ -15,6 +17,12 @@ export const subscriberQueryAttempts = (value: string) => {
   const digits = subscriberDigits(compact);
   const unpadded = digits.replace(/^0+/, "");
   return [...new Set([compact, digits, unpadded].filter((item) => item.length >= 3))];
+};
+
+/** Cédula venezolana, con o sin prefijo V/E/J/G. Un código como CU001565 no entra. */
+export const looksLikeCedulaQuery = (value: string) => {
+  const compact = compactSubscriber(value).toUpperCase();
+  return /^(?:[VEJG])?\d{5,20}$/.test(compact);
 };
 
 export const subscriberNumbersMatch = (
@@ -91,4 +99,48 @@ export const searchFranchiseSubscriber = async (
 
   if (!sawSuccess && lastError) throw lastError;
   return [] as SaeAbonadoListItem[];
+};
+
+const matchesCedulaInFranchise = (item: SaeAbonadoListItem, cedula: string) => {
+  if (digitsOnly(item.cedula) !== cedula) return false;
+  const franchise = String(item.franquiciaNombre || "").trim();
+  if (!franchise) return true;
+  return isSaeImportFranchise(franchise);
+};
+
+export const searchFranchiseCedula = async (
+  credentials: SaeCredentials,
+  cedula: string,
+) => {
+  const digits = digitsOnly(cedula);
+  if (digits.length < 5) return [] as SaeAbonadoListItem[];
+
+  const collect = async (franquiciaNombre?: string) => {
+    const result = await searchSaeAbonados(credentials, {
+      cedula: digits,
+      franquiciaNombre,
+      limit: 20,
+    });
+    return result.data.map(readAbonado).filter((item) => matchesCedulaInFranchise(item, digits));
+  };
+
+  try {
+    const scoped = await collect(SAE_IMPORT_FRANCHISE);
+    if (scoped.length) return scoped;
+  } catch {
+    // La búsqueda con franquicia puede fallar; se reintenta solo con cédula.
+  }
+
+  return collect();
+};
+
+/** Primero el número de abonado; si no hay resultado y el dato es cédula, busca por cédula. */
+export const searchFranchiseSubscriberOrCedula = async (
+  credentials: SaeCredentials,
+  query: string,
+) => {
+  const bySubscriber = await searchFranchiseSubscriber(credentials, query);
+  if (bySubscriber.length) return bySubscriber;
+  if (!looksLikeCedulaQuery(query)) return [] as SaeAbonadoListItem[];
+  return searchFranchiseCedula(credentials, query);
 };

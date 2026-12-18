@@ -9,7 +9,8 @@ import {
 } from "@/lib/sae/contract";
 import { searchSaeAbonados } from "@/lib/sae/http";
 import { linkChosenSaeAbonado } from "@/lib/sae/identify";
-import { searchFranchiseSubscriber, subscriberNumbersMatch } from "@/lib/sae/subscriber-number";
+import { searchSaeLinkCandidates } from "@/lib/sae/link-search";
+import { subscriberNumbersMatch } from "@/lib/sae/subscriber-number";
 import { loadSaeCredentials } from "@/lib/sae/store";
 import { requireCrmSession } from "../../_lib/crm-session";
 
@@ -53,7 +54,12 @@ export const POST = async (request: NextRequest) => {
   let matches: ReturnType<typeof readAbonado>[] = [];
   try {
     if (subscriberNumber) {
-      matches = await searchFranchiseSubscriber(loaded.credentials, subscriberNumber);
+      matches = await searchSaeLinkCandidates({
+        credentials: loaded.credentials,
+        query: subscriberNumber,
+        supabase: session.supabase,
+        organizationId: session.organizationId,
+      });
     }
     if (!matches.length && cedula) {
       const result = await searchSaeAbonados(loaded.credentials, {
