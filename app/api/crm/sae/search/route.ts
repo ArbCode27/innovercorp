@@ -7,6 +7,7 @@ import {
   validateSaeSearchInput,
 } from "@/lib/sae/contract";
 import { searchSaeAbonados } from "@/lib/sae/http";
+import { searchFranchiseSubscriber } from "@/lib/sae/subscriber-number";
 import { loadSaeCredentials } from "@/lib/sae/store";
 import { requireCrmSession } from "../../_lib/crm-session";
 
@@ -41,7 +42,7 @@ export const POST = async (request: NextRequest) => {
     return NextResponse.json(
       {
         error:
-          "Indica al menos 4 dígitos de cédula, 3 letras de nombre, un contrato o una cuenta de pago.",
+          "Indica el número de abonado (por ejemplo CU001625), una cédula o una cuenta de pago.",
       },
       { status: 400 },
     );
@@ -54,6 +55,15 @@ export const POST = async (request: NextRequest) => {
 
   try {
     const franchise = parsed.data.franquiciaNombre?.trim() || SAE_IMPORT_FRANCHISE;
+    if (criteria.nroContrato && !criteria.cedula && !criteria.nombre && !criteria.nroCuentaPago) {
+      const matches = await searchFranchiseSubscriber(loaded.credentials, criteria.nroContrato);
+      return NextResponse.json({
+        success: true,
+        data: matches,
+        pagination: null,
+      });
+    }
+
     const result = await searchSaeAbonados(loaded.credentials, {
       cedula: criteria.cedula || null,
       nombre: criteria.nombre || null,

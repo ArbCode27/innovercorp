@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useRef } from "react";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -23,12 +24,18 @@ export type SaeImportCounts = {
   scanned: number;
 };
 
+export type SaeImportLog = {
+  status: "ok" | "error" | "skipped";
+  message: string;
+};
+
 export type SaeImportProgress = {
   phase: "list" | "phones";
   page: number;
   total: number | null;
   counts: SaeImportCounts;
   errors: string[];
+  logs: SaeImportLog[];
   done: boolean;
   error: string | null;
   notice: string | null;
@@ -50,6 +57,7 @@ export const emptySaeImportProgress = (): SaeImportProgress => ({
   total: null,
   counts: emptySaeImportCounts(),
   errors: [],
+  logs: [],
   done: false,
   error: null,
   notice: null,
@@ -71,6 +79,13 @@ export const SaeImportProgressDialog = ({
   onOpenChange,
 }: SaeImportProgressDialogProps) => {
   const { counts } = progress;
+  const logRef = useRef<HTMLUListElement | null>(null);
+
+  useEffect(() => {
+    const list = logRef.current;
+    if (!list) return;
+    list.scrollTop = list.scrollHeight;
+  }, [progress.logs]);
   const percent = progress.done
     ? 100
     : progress.phase === "list" && progress.total
@@ -109,7 +124,7 @@ export const SaeImportProgressDialog = ({
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
-        className="sm:max-w-lg"
+        className="max-h-[85vh] overflow-y-auto sm:max-w-lg"
         showCloseButton={!isRunning}
         onEscapeKeyDown={(event) => {
           if (isRunning) event.preventDefault();
@@ -164,13 +179,31 @@ export const SaeImportProgressDialog = ({
               {progress.error}
             </p>
           ) : null}
-          {progress.errors.length ? (
-            <ul className={`max-h-28 space-y-1 overflow-y-auto text-xs ${CRM_SURFACES.textMuted}`}>
-              {progress.errors.map((message, index) => (
-                <li key={`${index}-${message}`}>{message}</li>
-              ))}
-            </ul>
-          ) : null}
+          <ul
+            ref={logRef}
+            className={`max-h-56 space-y-1 overflow-y-auto rounded-lg border px-3 py-2 text-xs ${CRM_SURFACES.border}`}
+            aria-label="Registro de clientes"
+            aria-live="polite">
+            {progress.logs.length ? (
+              progress.logs.map((entry, index) => (
+                <li
+                  key={`${index}-${entry.message}`}
+                  className={
+                    entry.status === "error"
+                      ? "text-red-700 dark:text-red-300"
+                      : entry.status === "ok"
+                        ? "text-emerald-700 dark:text-emerald-300"
+                        : CRM_SURFACES.textMuted
+                  }>
+                  {entry.message}
+                </li>
+              ))
+            ) : (
+              <li className={CRM_SURFACES.textMuted}>
+                Cada abonado queda registrado aquí, con su número y el resultado.
+              </li>
+            )}
+          </ul>
         </div>
 
         <DialogFooter>

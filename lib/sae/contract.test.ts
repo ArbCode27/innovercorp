@@ -430,5 +430,6 @@ describe("padrón y perfil", () => {
 
   it("lee el abonado con los nombres del contrato", () => {
     expect(readAbonado({ nombreAbonado: "Ana", nroContrato: 15 }).nroContrato).toBe("15");
+    expect(readAbonado({ nroAbonado: "CU001625" }).nroContrato).toBe("CU001625");
   });
 });

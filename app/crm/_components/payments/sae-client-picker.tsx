@@ -69,24 +69,28 @@ export const SaeClientPicker = ({
     setError("");
   }, [seedCedula, agentId]);
 
-  const runSearch = async (raw: string, autoSingle: boolean) => {
+  const runSearch = async (
+    raw: string,
+    autoSingle: boolean,
+    mode: "subscriber" | "cedula" = "subscriber",
+  ) => {
     const trimmed = raw.trim();
     const digits = trimmed.replace(/\D/g, "");
-    const letters = trimmed.replace(/[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]/g, "");
     const body: Record<string, string | number> = {
       agent_id: agentId,
       franquiciaNombre: SAE_IMPORT_FRANCHISE,
       limit: 20,
     };
 
-    if (digits.length >= 4 && digits.length >= letters.length) {
+    if (mode === "cedula") {
+      if (digits.length < 4) return;
       body.cedula = digits;
-    } else if (letters.length >= 3) {
-      body.nombre = trimmed;
-    } else {
-      setError("Escribe al menos 4 dígitos de cédula o 3 letras del nombre.");
+    } else if (digits.length < 3) {
+      setError("Escribe el número de abonado, por ejemplo CU001625.");
       setResults([]);
       return;
+    } else {
+      body.nroContrato = trimmed;
     }
 
     setIsSearching(true);
@@ -132,7 +136,7 @@ export const SaeClientPicker = ({
     const cedula = String(seedCedula || "").replace(/\D/g, "");
     if (seeded.current || value || cedula.length < 4) return;
     seeded.current = true;
-    void runSearch(cedula, true);
+    void runSearch(cedula, true, "cedula");
   }, [seedCedula, value]);
 
   useEffect(() => {
@@ -189,8 +193,8 @@ export const SaeClientPicker = ({
             {value.nombre || "Sin nombre"}
           </p>
           <p className={`font-mono ${CRM_SURFACES.textMuted}`}>
-            {value.cedula ? `C.I. ${value.cedula}` : "Sin cédula"}
-            {value.nroContrato ? ` · Contrato ${value.nroContrato}` : ""}
+            {value.nroContrato || "Sin número"}
+            {value.cedula ? ` · C.I. ${value.cedula}` : ""}
             {value.estado ? ` · ${value.estado}` : ""}
           </p>
         </div>
@@ -202,7 +206,7 @@ export const SaeClientPicker = ({
           onClick={() => {
             setIsChanging(true);
             setResults([]);
-            setQuery(value.cedula || value.nombre || "");
+            setQuery(value.nroContrato || "");
           }}>
           Cambiar
         </Button>
@@ -213,7 +217,7 @@ export const SaeClientPicker = ({
   return (
     <div className="space-y-2 rounded-xl border border-border/60 bg-muted/20 p-3">
       <Label htmlFor={`sae-client-search-${agentId}`} className="text-xs font-medium">
-        Buscar abonado en SAE
+        Número de abonado
       </Label>
       <div className="flex gap-2">
         <Input
@@ -226,8 +230,8 @@ export const SaeClientPicker = ({
               handleSearch();
             }
           }}
-          placeholder="Nombre o cédula"
-          aria-label="Buscar abonado por nombre o cédula"
+          placeholder="CU001625"
+          aria-label="Buscar abonado por número"
           className="h-9 text-sm"
         />
         <Button
@@ -254,11 +258,11 @@ export const SaeClientPicker = ({
                   setResults([]);
                 }}>
                 <span className={`block font-medium ${CRM_SURFACES.textPrimary}`}>
-                  {item.nombre || "Sin nombre"}
+                  {item.nroContrato || item.abonadoId}
                 </span>
                 <span className={`font-mono ${CRM_SURFACES.textMuted}`}>
-                  {item.cedula || "Sin cédula"}
-                  {item.nroContrato ? ` · ${item.nroContrato}` : ""}
+                  {item.nombre || "Sin nombre"}
+                  {item.cedula ? ` · ${item.cedula}` : ""}
                   {item.estado ? ` · ${item.estado}` : ""}
                 </span>
               </button>

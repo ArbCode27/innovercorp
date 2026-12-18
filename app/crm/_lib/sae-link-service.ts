@@ -45,21 +45,14 @@ export const saeLinkService = {
   }): Promise<SaeLinkCandidate[]> {
     const trimmed = input.query.trim();
     const digits = trimmed.replace(/\D/g, "");
-    const letters = trimmed.replace(/[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]/g, "");
+    if (digits.length < 3) {
+      throw new Error("Ingresa el número de abonado, por ejemplo CU001625.");
+    }
     const body: Record<string, string | number> = {
       agent_id: input.agentId,
+      nroContrato: trimmed,
       limit: 20,
     };
-
-    if (digits.length >= 4 && digits.length >= letters.length) {
-      body.cedula = digits;
-    } else if (letters.length >= 3) {
-      body.nombre = trimmed;
-    } else {
-      throw new Error(
-        "Indica al menos 4 dígitos de cédula o 3 letras del nombre.",
-      );
-    }
 
     const response = await fetch("/api/crm/sae/search", {
       method: "POST",

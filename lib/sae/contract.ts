@@ -214,7 +214,11 @@ export const readAbonado = (raw: unknown): SaeAbonadoListItem => {
     null;
   return {
     abonadoId: textOrNull(row.abonadoId),
-    nroContrato: textOrNull(row.nroContrato),
+    nroContrato:
+      textOrNull(row.nroContrato) ||
+      textOrNull(row.nroAbonado) ||
+      textOrNull(row.numeroAbonado) ||
+      textOrNull(row.codigoAbonado),
     nroCuentaPago: textOrNull(row.nroCuentaPago),
     cedula: digitsOnly(row.cedula) || textOrNull(row.cedula),
     estado,

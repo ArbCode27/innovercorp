@@ -9,6 +9,7 @@ import {
 } from "@/lib/sae/contract";
 import { searchSaeAbonados } from "@/lib/sae/http";
 import { linkChosenSaeAbonado } from "@/lib/sae/identify";
+import { searchFranchiseSubscriber, subscriberNumbersMatch } from "@/lib/sae/subscriber-number";
 import { loadSaeCredentials } from "@/lib/sae/store";
 import { requireCrmSession } from "../../_lib/crm-session";
 
@@ -48,17 +49,22 @@ export const POST = async (request: NextRequest) => {
 
   const cedula = digitsOnly(parsed.data.cedula);
   const nroContrato = parsed.data.nroContrato?.trim() || "";
+  const subscriberNumber = nroContrato || parsed.data.abonadoId;
   let matches: ReturnType<typeof readAbonado>[] = [];
   try {
-    const result = await searchSaeAbonados(loaded.credentials, {
-      cedula: cedula || null,
-      nroContrato: !cedula && nroContrato ? nroContrato : null,
-      franquiciaNombre: SAE_IMPORT_FRANCHISE,
-      limit: 20,
-    });
-    matches = result.data
-      .map(readAbonado)
-      .filter((item) => keepAbonadoForFranchise(item.franquiciaNombre, SAE_IMPORT_FRANCHISE));
+    if (subscriberNumber) {
+      matches = await searchFranchiseSubscriber(loaded.credentials, subscriberNumber);
+    }
+    if (!matches.length && cedula) {
+      const result = await searchSaeAbonados(loaded.credentials, {
+        cedula,
+        franquiciaNombre: SAE_IMPORT_FRANCHISE,
+        limit: 20,
+      });
+      matches = result.data
+        .map(readAbonado)
+        .filter((item) => keepAbonadoForFranchise(item.franquiciaNombre, SAE_IMPORT_FRANCHISE));
+    }
   } catch (error) {
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "No se pudo confirmar el abonado" },
@@ -68,8 +74,10 @@ export const POST = async (request: NextRequest) => {
 
   const person =
     matches.find((item) => item.abonadoId === parsed.data.abonadoId) ||
-    matches.find((item) => item.nroContrato && item.nroContrato === nroContrato) ||
-    null;
+    matches.find((item) =>
+      subscriberNumbersMatch(item.nroContrato, nroContrato || parsed.data.abonadoId),
+    ) ||
+    (matches.length === 1 ? matches[0] : null);
 
   if (!person || (person.franquiciaNombre && !isSaeImportFranchise(person.franquiciaNombre))) {
     return NextResponse.json(

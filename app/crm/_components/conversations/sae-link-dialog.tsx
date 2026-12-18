@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { Search } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -29,6 +29,12 @@ import {
   saeLinkService,
   type SaeLinkCandidate,
 } from "../../_lib/sae-link-service";
+
+type LinkLog = {
+  id: number;
+  level: "info" | "ok" | "error";
+  message: string;
+};
 
 const getErrorMessage = (error: unknown, fallback: string) => {
   if (error instanceof Error) return error.message;
@@ -69,6 +75,14 @@ export const SaeLinkDialog = ({
   const [pendingResult, setPendingResult] = useState<SaeLinkCandidate | null>(
     null,
   );
+  const [logs, setLogs] = useState<LinkLog[]>([]);
+  const logRef = useRef<HTMLUListElement | null>(null);
+  const logId = useRef(0);
+
+  const pushLog = (level: LinkLog["level"], message: string) => {
+    logId.current += 1;
+    setLogs((current) => [...current, { id: logId.current, level, message }]);
+  };
 
   const isRelink = mode === "relink";
 
@@ -81,14 +95,21 @@ export const SaeLinkDialog = ({
       setIsSearching(false);
       setIsAssociating(false);
       setPendingResult(null);
+      setLogs([]);
     }
   }, [open]);
+
+  useEffect(() => {
+    const list = logRef.current;
+    if (!list) return;
+    list.scrollTop = list.scrollHeight;
+  }, [logs]);
 
   const handleSearch = async (event?: FormEvent) => {
     event?.preventDefault();
     const normalized = query.trim();
     if (!normalized) {
-      setError("Ingresa cédula (números) o nombre del abonado");
+      setError("Ingresa el número de abonado, por ejemplo CU001625");
       return;
     }
 
@@ -96,6 +117,7 @@ export const SaeLinkDialog = ({
     setError(null);
     setResults([]);
     setHasSearched(false);
+    pushLog("info", `${normalized} · buscando en SAE`);
 
     try {
       const searchResults = await saeLinkService.search({
@@ -105,24 +127,43 @@ export const SaeLinkDialog = ({
       setResults(searchResults);
       setHasSearched(true);
       if (!searchResults.length) {
-        setError("No se encontró ningún abonado SAE con ese dato.");
+        const message = `${normalized} · no se encontró en la franquicia CUA`;
+        setError(message);
+        pushLog("error", message);
+      } else {
+        const found = searchResults
+          .map((item) => item.nroContrato || item.abonadoId)
+          .join(", ");
+        pushLog("ok", `${normalized} · encontrado · ${found}`);
       }
     } catch (searchError) {
-      setError(getErrorMessage(searchError, "Error al consultar SAE"));
+      const message = getErrorMessage(searchError, "Error al consultar SAE");
+      setError(message);
+      pushLog("error", `${normalized} · error · ${message}`);
     } finally {
       setIsSearching(false);
     }
   };
 
   const applyAssociate = async (result: SaeLinkCandidate) => {
+    const subscriber = result.nroContrato || result.abonadoId;
     setIsAssociating(true);
     setError(null);
+    pushLog("info", `${subscriber} · vinculando${result.nombre ? ` · ${result.nombre}` : ""}`);
     try {
       await onAssociate(result);
       setPendingResult(null);
-      onOpenChange(false);
+      pushLog(
+        "ok",
+        `${subscriber}${result.nombre ? ` · ${result.nombre}` : ""} · registrado`,
+      );
+      setQuery("");
+      setResults([]);
+      setHasSearched(false);
     } catch (associateError) {
-      setError(getErrorMessage(associateError, "No se pudo asociar el cliente"));
+      const message = getErrorMessage(associateError, "No se pudo asociar el cliente");
+      setError(message);
+      pushLog("error", `${subscriber} · error · ${message}`);
     } finally {
       setIsAssociating(false);
     }
@@ -139,15 +180,15 @@ export const SaeLinkDialog = ({
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent>
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>
               {isRelink ? "Cambiar vinculación SAE" : "Buscar cliente en SAE"}
             </DialogTitle>
             <DialogDescription className={CRM_SURFACES.textMuted}>
               {isRelink
-                ? "Busca por cédula o nombre. El chat de WhatsApp se mantiene; solo se actualiza la ficha del abonado SAE."
-                : "Consulta SAE por cédula o nombre y asocia el resultado a la conversación activa."}
+                ? "Busca por número de abonado, por ejemplo CU001625. El chat de WhatsApp se mantiene; solo se actualiza la ficha SAE."
+                : "Busca el abonado por su número, por ejemplo CU001625, y asócialo a la conversación activa."}
             </DialogDescription>
           </DialogHeader>
 
@@ -167,14 +208,14 @@ export const SaeLinkDialog = ({
               <label
                 htmlFor="sae-client-query"
                 className={`text-xs font-medium uppercase tracking-wide ${CRM_SURFACES.textLabel}`}>
-                Cédula o nombre
+                Número de abonado
               </label>
               <div className="flex gap-2">
                 <Input
                   id="sae-client-query"
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
-                  placeholder="Ej: 29985885 o Juan Pérez"
+                  placeholder="Ej: CU001625"
                   autoComplete="off"
                   disabled={isSearching || isAssociating}
                 />
@@ -207,11 +248,11 @@ export const SaeLinkDialog = ({
                     onClick={() => handleAssociateClick(result)}
                     className={`w-full rounded-2xl border p-3 text-left transition-colors disabled:opacity-60 ${CRM_SURFACES.border} ${CRM_SURFACES.card} ${CRM_SURFACES.hover} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-crm-accent`}>
                     <p className={`text-sm font-medium ${CRM_SURFACES.textPrimary}`}>
-                      {result.nombre || "Sin nombre"}
+                      {result.nroContrato || result.abonadoId}
                     </p>
                     <p className={`mt-1 text-xs ${CRM_SURFACES.textMuted}`}>
-                      Doc.: {result.cedula || "—"}
-                      {result.nroContrato ? ` · Contrato ${result.nroContrato}` : ""}
+                      {result.nombre || "Sin nombre"}
+                      {result.cedula ? ` · Doc. ${result.cedula}` : ""}
                     </p>
                     <p className={`mt-0.5 text-xs ${CRM_SURFACES.textMuted}`}>
                       Estado: {result.estado || "—"}
@@ -238,6 +279,47 @@ export const SaeLinkDialog = ({
               No se encontraron resultados en SAE.
             </p>
           ) : null}
+
+          <section className="space-y-2" aria-label="Progreso de la vinculación">
+            <div className="flex items-center justify-between gap-2">
+              <p className={`text-xs font-medium uppercase tracking-wide ${CRM_SURFACES.textLabel}`}>
+                Progreso
+              </p>
+              {isSearching || isAssociating ? (
+                <p className={`text-xs ${CRM_SURFACES.textMuted}`}>En curso</p>
+              ) : null}
+            </div>
+            <progress
+              className="h-2 w-full overflow-hidden rounded-full accent-emerald-600"
+              {...(isSearching || isAssociating ? {} : { value: logs.length ? 100 : 0 })}
+              max={100}
+              aria-label="Progreso de la vinculación SAE"
+            />
+            <ul
+              ref={logRef}
+              className={`max-h-40 space-y-1 overflow-y-auto rounded-lg border px-3 py-2 text-xs ${CRM_SURFACES.border}`}
+              aria-live="polite">
+              {logs.length ? (
+                logs.map((entry) => (
+                  <li
+                    key={entry.id}
+                    className={
+                      entry.level === "error"
+                        ? "text-red-700 dark:text-red-300"
+                        : entry.level === "ok"
+                          ? "text-emerald-700 dark:text-emerald-300"
+                          : CRM_SURFACES.textMuted
+                    }>
+                    {entry.message}
+                  </li>
+                ))
+              ) : (
+                <li className={CRM_SURFACES.textMuted}>
+                  El registro de cada abonado aparece aquí.
+                </li>
+              )}
+            </ul>
+          </section>
 
           <DialogFooter>
             <Button

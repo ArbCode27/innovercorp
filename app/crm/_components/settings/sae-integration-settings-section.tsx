@@ -336,6 +336,7 @@ export const SaeIntegrationSettingsSection = ({
           phase?: "list" | "phones";
           counts?: Partial<SaeImportProgress["counts"]>;
           errors?: { message?: string }[];
+          logs?: { status?: "ok" | "error" | "skipped"; message?: string }[];
         };
         if (!response.ok) {
           const message = payload.error || "No se pudo importar";
@@ -358,6 +359,12 @@ export const SaeIntegrationSettingsSection = ({
           .map((item) => String(item.message || "").trim())
           .filter(Boolean)
           .slice(-5);
+        const pageLogs = (payload.logs || [])
+          .map((item) => ({
+            status: item.status === "error" || item.status === "skipped" ? item.status : "ok",
+            message: String(item.message || "").trim(),
+          }))
+          .filter((item) => item.message) as SaeImportProgress["logs"];
         const finished = Boolean(payload.done || !cursor);
         const progress = `${counts.created} nuevos, ${counts.updated} actualizados, ${counts.linkedByPhone} por teléfono, ${counts.cedulaOnly} solo cédula, ${counts.conflicts} conflictos`;
         setImportProgress((current) => ({
@@ -366,6 +373,7 @@ export const SaeIntegrationSettingsSection = ({
           total: payload.total ?? current?.total ?? null,
           counts,
           errors,
+          logs: [...(current?.logs || []), ...pageLogs],
           done: finished,
           error: null,
           notice: null,

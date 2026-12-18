@@ -21,6 +21,7 @@ import {
   type DirectoryLinkClient,
 } from "./directory-link";
 import { getSaeAbonado, searchSaeAbonados, type SaeCredentials } from "./http";
+import { formatSubscriberLog, subscriberLabel } from "./subscriber-number";
 import { listChildFranchises, loadOrganization, loadSaeCredentials } from "./store";
 
 type SyncCounts = {
@@ -46,6 +47,37 @@ type SyncError = {
   cedula: string | null;
   sae_abonado_id: string | null;
   message: string;
+};
+
+type SyncLog = {
+  status: "ok" | "error" | "skipped";
+  message: string;
+};
+
+const logOutcome = (item: SaeAbonadoListItem, result: UpsertResult): SyncLog => {
+  const subscriber = subscriberLabel(item);
+  const name = item.nombreAbonado;
+  if (result.status === "created") {
+    return { status: "ok", message: formatSubscriberLog({ subscriber, name, status: "registered" }) };
+  }
+  if (result.status === "updated") {
+    return { status: "ok", message: formatSubscriberLog({ subscriber, name, status: "updated" }) };
+  }
+  if (result.status === "skipped") {
+    return {
+      status: "skipped",
+      message: formatSubscriberLog({ subscriber, name, status: "skipped" }),
+    };
+  }
+  return {
+    status: "error",
+    message: formatSubscriberLog({
+      subscriber,
+      name,
+      status: "error",
+      detail: result.message,
+    }),
+  };
 };
 
 type ClientRow = DirectoryLinkClient;
@@ -531,6 +563,7 @@ export const importSaeDirectoryPage = async (input: {
     done: boolean;
     counts: SyncCounts;
     errors: SyncError[];
+    logs?: SyncLog[];
     total?: number | null;
   }) => {
     await input.supabase
@@ -558,6 +591,7 @@ export const importSaeDirectoryPage = async (input: {
         done: result.done,
         counts: result.counts,
         errors: result.errors,
+        logs: result.logs || [],
         total: result.total ?? null,
       };
     }
@@ -573,6 +607,7 @@ export const importSaeDirectoryPage = async (input: {
       done: result.done,
       counts: result.counts,
       errors: result.errors,
+      logs: result.logs || [],
       total: result.total ?? null,
     };
   };
@@ -580,6 +615,7 @@ export const importSaeDirectoryPage = async (input: {
   if (phoneAfterId !== null) {
     const pageCounts = emptyCounts();
     const pageErrors: SyncError[] = [];
+    const pageLogs: SyncLog[] = [];
     let batch: ClientRow[] = [];
     try {
       batch = await loadClientsMissingPhone(
@@ -606,6 +642,15 @@ export const importSaeDirectoryPage = async (input: {
     for (const client of batch) {
       if (!isSaeImportFranchise(client.franquicia)) {
         pageCounts.skipped += 1;
+        pageLogs.push({
+          status: "skipped",
+          message: formatSubscriberLog({
+            subscriber: subscriberLabel({ abonadoId: client.sae_abonado_id }),
+            name: client.name,
+            status: "skipped",
+            detail: "otra franquicia",
+          }),
+        });
         continue;
       }
       const saeId = String(client.sae_abonado_id || "").trim();
@@ -619,6 +664,7 @@ export const importSaeDirectoryPage = async (input: {
         const item = readDetailAbonado(detail, client);
         if (!isSaeImportFranchise(item.franquiciaNombre)) {
           pageCounts.skipped += 1;
+          pageLogs.push(logOutcome(item, emptyResult("skipped")));
           continue;
         }
         const destinationId = String(
@@ -628,12 +674,23 @@ export const importSaeDirectoryPage = async (input: {
           finalizePhone: true,
         });
         tallyAbonado(pageCounts, pageErrors, item, outcome);
+        pageLogs.push(logOutcome(item, outcome));
       } catch (error) {
+        const message = error instanceof Error ? error.message : "No se pudo leer el teléfono SAE";
         pageCounts.conflicts += 1;
         pageErrors.push({
           cedula: digitsOnly(client.cedula) || null,
           sae_abonado_id: saeId,
-          message: error instanceof Error ? error.message : "No se pudo leer el teléfono SAE",
+          message,
+        });
+        pageLogs.push({
+          status: "error",
+          message: formatSubscriberLog({
+            subscriber: subscriberLabel({ abonadoId: saeId }),
+            name: client.name,
+            status: "error",
+            detail: message,
+          }),
         });
       }
     }
@@ -651,6 +708,7 @@ export const importSaeDirectoryPage = async (input: {
       done,
       counts,
       errors,
+      logs: pageLogs,
     });
   }
 
@@ -675,12 +733,23 @@ export const importSaeDirectoryPage = async (input: {
 
   const pageCounts = emptyCounts();
   const pageErrors: SyncError[] = [];
+  const pageLogs: SyncLog[] = [];
 
   for (const raw of fetched.data) {
     pageCounts.scanned += 1;
-    const item = prepareDirectoryAbonado(readAbonado(raw), franchiseName);
+    const read = readAbonado(raw);
+    const item = prepareDirectoryAbonado(read, franchiseName);
     if (!item) {
       pageCounts.skipped += 1;
+      pageLogs.push({
+        status: "skipped",
+        message: formatSubscriberLog({
+          subscriber: subscriberLabel(read),
+          name: read.nombreAbonado,
+          status: "skipped",
+          detail: read.franquiciaNombre ? `franquicia ${read.franquiciaNombre}` : "sin franquicia CUA",
+        }),
+      });
       continue;
     }
 
@@ -691,13 +760,16 @@ export const importSaeDirectoryPage = async (input: {
         destinationFor(item.franquiciaNombre),
       );
       tallyAbonado(pageCounts, pageErrors, item, outcome);
+      pageLogs.push(logOutcome(item, outcome));
     } catch (error) {
+      const message = error instanceof Error ? error.message : "No se pudo guardar el abonado";
       pageCounts.conflicts += 1;
       pageErrors.push({
         cedula: digitsOnly(item.cedula) || null,
         sae_abonado_id: item.abonadoId,
-        message: error instanceof Error ? error.message : "No se pudo guardar el abonado",
+        message,
       });
+      pageLogs.push(logOutcome(item, emptyResult("conflict", { message })));
     }
   }
 
@@ -721,6 +793,7 @@ export const importSaeDirectoryPage = async (input: {
     done: false,
     counts,
     errors,
+    logs: pageLogs,
     total: fetched.pagination?.total ?? null,
   });
 };
