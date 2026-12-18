@@ -290,8 +290,11 @@ export const buildBillingIdentityLines = (input: {
       "- deuda_usd_crm: no_confirmada",
       "- deuda_bs_crm: no_confirmada",
       "- factura_pendiente: no_confirmada",
-      "- deuda_quote_rule: No hay ficha SAE para este WhatsApp. Prohibido informar saldo, deuda o decir que está al día. Si el mensaje ya dice qué necesita, llama escalate_to_human con ese resumen (category=general, o support si es falla técnica). Si solo saluda o no se entiende el motivo, pregunta en una sola frase qué necesita y, con la respuesta, escala. Excepción: cédula o comprobante de pago siguen lookup_sae_by_cedula y submit_payment_receipt.",
-    ];
+      input.conversationStart
+        ? "- saludo: Primer mensaje y este WhatsApp no está vinculado. Saluda en una frase y pide la cédula (solo números) para identificarlo. No escales todavía."
+        : "- identificacion: Este chat sigue sin ficha. Si aún no tienes la cédula, pídela antes de resolver el caso. Si ya la envió, llama lookup_sae_by_cedula.",
+      "- deuda_quote_rule: No hay ficha SAE para este WhatsApp. Prohibido informar saldo, deuda o decir que está al día. Identifica primero: si el mensaje trae cédula, llama lookup_sae_by_cedula de inmediato; si no, pídela. Un comprobante de pago también pide la cédula y sigue submit_payment_receipt. Si lookup no encuentra al abonado, no insistas con la misma cédula: reúne el motivo y los datos del caso y llama escalate_to_human con ese resumen (category=support si es falla técnica, si no category=general) para que lo tome un asesor. Si se niega a dar la cédula o pide un asesor, igual reúne el motivo y escala.",
+    ].filter((line): line is string => Boolean(line));
   }
 
   const lines = [

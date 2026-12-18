@@ -35,6 +35,21 @@ export const looksLikeCedula = (value: string | null | undefined) => {
 export const looksLikeHumanRequest = (value: string | null | undefined) =>
   HUMAN_REQUEST_RE.test(String(value || "").trim());
 
+/** Primer turno de un WhatsApp sin ficha: pedir cédula antes de atender el caso. */
+export const shouldAskCedulaAtConversationStart = (input: {
+  recognized: boolean;
+  conversationStart: boolean;
+  hasCedula: boolean;
+  hasImage: boolean;
+}) =>
+  input.conversationStart &&
+  !input.recognized &&
+  !input.hasCedula &&
+  !input.hasImage;
+
+export const ASK_CEDULA_UNLINKED_MESSAGE =
+  "Hola. Para identificarte, envíame tu cédula (solo los números).";
+
 export const inboundHasImage = (message: AgentHistoryMessage | null | undefined) =>
   String(message?.media_type || "").toLowerCase() === "image";
 

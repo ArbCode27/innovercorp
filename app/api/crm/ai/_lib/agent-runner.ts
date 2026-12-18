@@ -71,6 +71,7 @@ import {
   TECHNICIAN_TOOL_NAMES,
 } from "@/lib/technician-tickets";
 import {
+  ASK_CEDULA_UNLINKED_MESSAGE,
   collectBurstInbound,
   extractLatestInboundCedula,
   getLatestInboundMessage,
@@ -78,6 +79,7 @@ import {
   inboundHasImage,
   looksLikeCedula,
   resolveInboundText,
+  shouldAskCedulaAtConversationStart,
 } from "./inbound-intent";
 import {
   generateAiWithRetry,
@@ -997,6 +999,23 @@ export const runAiAgent = async (input: {
     }
 
     liveBilling = { recognized, conversationStart, snapshot };
+
+    if (
+      shouldAskCedulaAtConversationStart({
+        recognized,
+        conversationStart,
+        hasCedula: Boolean(inboundCedula),
+        hasImage,
+      })
+    ) {
+      return {
+        action: "reply",
+        message: ASK_CEDULA_UNLINKED_MESSAGE,
+        reason: "ask_cedula_unlinked",
+        runId,
+        clientId: client?.id ?? null,
+      };
+    }
   }
 
   const systemPrompt = [

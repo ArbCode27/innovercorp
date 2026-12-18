@@ -4,6 +4,7 @@ import {
   classifyBurstIntent,
   inboundHasLocation,
   resolveInboundText,
+  shouldAskCedulaAtConversationStart,
 } from "./inbound-intent";
 
 const message = (
@@ -14,6 +15,46 @@ const message = (
   sender_type: "client",
   created_at: "2026-09-19T19:19:02.000Z",
   ...input,
+});
+
+describe("shouldAskCedulaAtConversationStart", () => {
+  it("pide la cédula al empezar si el chat no está vinculado", () => {
+    expect(
+      shouldAskCedulaAtConversationStart({
+        recognized: false,
+        conversationStart: true,
+        hasCedula: false,
+        hasImage: false,
+      }),
+    ).toBe(true);
+  });
+
+  it("deja pasar la cédula, la imagen o un chat ya identificado", () => {
+    expect(
+      shouldAskCedulaAtConversationStart({
+        recognized: false,
+        conversationStart: true,
+        hasCedula: true,
+        hasImage: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldAskCedulaAtConversationStart({
+        recognized: false,
+        conversationStart: true,
+        hasCedula: false,
+        hasImage: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldAskCedulaAtConversationStart({
+        recognized: true,
+        conversationStart: true,
+        hasCedula: false,
+        hasImage: false,
+      }),
+    ).toBe(false);
+  });
 });
 
 describe("inboundHasLocation", () => {

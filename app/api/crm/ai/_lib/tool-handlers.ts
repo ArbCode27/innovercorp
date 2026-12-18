@@ -390,7 +390,7 @@ const buildLookupHint = (input: {
   billingHint: string | null;
 }) => {
   if (input.count === 0) {
-    return "No se encontró abonado. Si ya dijo qué necesita, llama escalate_to_human con ese resumen. Si no, pide verificar la cédula.";
+    return "No se encontró abonado en el sistema. No digas que lo identificaste y no vuelvas a pedir la misma cédula. Si ya explicó qué necesita, llama escalate_to_human con ese resumen (category=support si es falla técnica). Si falta el motivo, pregúntalo en una frase y, con la respuesta, escala para que lo tome un asesor.";
   }
 
   if (input.count > 1) {

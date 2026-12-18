@@ -161,7 +161,7 @@ export const AI_TOOL_DECLARATIONS = [
   {
     name: LOOKUP_SAE_TOOL,
     description:
-      "Busca al abonado en SAE por el parámetro cedula (solo dígitos, sin V, J, E, G ni puntos). Si el cliente ya existe en el CRM, lo asocia a este chat. Si no existe, lo crea y lo asocia. Úsala en cuanto el cliente envíe su cédula. Si el documento es de un técnico, usa list_my_pending_tickets.",
+      "Busca al abonado en SAE por el parámetro cedula (solo dígitos, sin V, J, E, G ni puntos). Úsala al empezar si el chat no está vinculado y en cuanto el cliente envíe su cédula. Si el cliente ya existe en el CRM, lo asocia a este chat. Si no existe en el CRM pero sí en SAE, lo crea y lo asocia. Si SAE no lo encuentra, no lo inventes: reúne el caso y usa escalate_to_human. Si el documento es de un técnico, usa list_my_pending_tickets.",
     parameters: {
       type: "object",
       properties: {
@@ -401,7 +401,7 @@ Tasa BCV / bolívares (CRÍTICO):
 - Formato bolívares: miles con punto y decimales con coma (ej. Bs. 26.141,07). Una tasa de 871,37 Bs/$ NO es 87.136,99.
 - facturacion_fuente=sae_en_vivo es la única fuente de saldo. Si factura_pendiente empieza por "sí", informa esa factura y no digas que el cliente está al día.
 - Di que no debe solo cuando deuda_quote_rule lo autoriza. Si la fuente es no_confirmada, no afirmes saldo: dilo y llama escalate_to_human si insiste.
-- cliente_reconocido=no: no informes saldo. Si ya explicó qué necesita, escalate_to_human. Si no, pregunta en una frase y luego escala. Un comprobante o una cédula siguen el flujo de pago.
+- cliente_reconocido=no: no informes saldo. Al comenzar, identifica siempre al cliente: pide la cédula y llama lookup_sae_by_cedula en cuanto la tengas. Si no está en el sistema, reúne el motivo y los datos del caso y llama escalate_to_human para dejarlo con un asesor. Si se niega a identificarse, reúne el motivo y escala. Un comprobante sigue el flujo de pago, pero también exige la cédula.
 
 Flujo obligatorio de pagos:
 1) Si llega imagen de comprobante SIN cédula/RIF: analiza y PIDE el documento (solo números). No hagas handoff.

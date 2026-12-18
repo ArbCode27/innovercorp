@@ -232,7 +232,7 @@ describe("billing identity", () => {
     expect(lines.join("\n")).toContain("Saluda usando nombre_crm");
   });
 
-  it("pide asesorar a un WhatsApp sin ficha", () => {
+  it("pide identificar un WhatsApp sin ficha y escalar si no está en el sistema", () => {
     const lines = buildBillingIdentityLines({
       recognized: false,
       conversationStart: true,
@@ -241,8 +241,12 @@ describe("billing identity", () => {
       debtBsLabel: "N/D",
       bcvRateLabel: "N/D",
     });
-    expect(lines.join("\n")).toContain("cliente_reconocido: no");
-    expect(lines.join("\n")).toContain("escalate_to_human");
+    const text = lines.join("\n");
+    expect(text).toContain("cliente_reconocido: no");
+    expect(text).toContain("pide la cédula");
+    expect(text).toContain("No escales todavía");
+    expect(text).toContain("lookup_sae_by_cedula");
+    expect(text).toContain("escalate_to_human");
   });
 
   it("persiste la factura pendiente y la vuelve a leer", () => {
