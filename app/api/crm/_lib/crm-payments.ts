@@ -423,7 +423,7 @@ export const applyCrmPaymentExtraction = async (
       }
 
       if (!data) return { ok: true, payment: null, duplicate: false };
-      const prepared = await prepareReadyPaymentForSae(supabase, data);
+      const prepared = await finishRegisteredPayment(supabase, data);
       return { ok: true, payment: prepared, duplicate: false };
     }
 
@@ -506,7 +506,7 @@ const insertCrmPayment = async (
       status: data.status,
       conversationId: data.conversation_id,
     });
-    const saved = await prepareReadyPaymentForSae(supabase, data);
+    const saved = await finishRegisteredPayment(supabase, data);
     return { ok: true, payment: saved, duplicate: false };
   }
 
@@ -621,6 +621,25 @@ const prepareReadyPaymentForSae = async (
     );
     return payment;
   }
+};
+
+const finishRegisteredPayment = async (
+  supabase: SupabaseClient,
+  payment: CrmPayment,
+) => {
+  const prepared = await prepareReadyPaymentForSae(supabase, payment);
+  try {
+    const { grantPromiseForRegisteredPayment } = await import(
+      "@/lib/smartolt/payment-promise"
+    );
+    await grantPromiseForRegisteredPayment(supabase, prepared);
+  } catch (promiseError) {
+    console.error(
+      `${LOG_PREFIX} promise_grant_failed`,
+      promiseError instanceof Error ? promiseError.message : promiseError,
+    );
+  }
+  return prepared;
 };
 
 const applySaeStageFilter = <

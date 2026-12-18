@@ -9,9 +9,13 @@ import {
   coverageFromPayment,
   PROMISE_DURATION_MS,
   PROMISE_REASON_LABELS,
+  shouldStartPaymentPromise,
   type PaymentPromiseNotice,
 } from "./coverage";
-import { listClientOnus } from "./onus";
+import { getOnuDetails } from "./http";
+import { listClientOnus, updateClientOnuAdministrativeStatus } from "./onus";
+import { adminStatusMatchesAction, readOnuAdministrativeStatus } from "./parse";
+import { loadSmartOltCredentials } from "./store";
 import { applyTaskStatusToPromise, enqueueOnuAction, syncTaskFromSmartOlt } from "./tasks";
 
 const OPEN_PROMISE = ["pending_enable", "active", "partial"];
@@ -86,6 +90,55 @@ const insertPromise = async (
     .maybeSingle<PromiseRow>();
   if (error || !data) throw new Error(error?.message || "No se pudo guardar la promesa");
   return data;
+};
+
+const resolvePromiseOrganizationId = async (
+  supabase: SupabaseClient,
+  payment: CrmPayment,
+) => {
+  if (payment.client_id) {
+    const { data } = await supabase
+      .from("clients")
+      .select("organization_id")
+      .eq("id", payment.client_id)
+      .maybeSingle<{ organization_id: string | null }>();
+    const organizationId = String(data?.organization_id || "").trim();
+    if (organizationId) return organizationId;
+  }
+
+  const { data, error } = await supabase
+    .from("organization_integrations")
+    .select("organization_id")
+    .eq("provider", "smartolt")
+    .eq("status", "connected");
+  if (error || !data || data.length !== 1) return null;
+  return String(data[0].organization_id);
+};
+
+/** Otorga la promesa cuando el pago ya quedó registrado en la tabla. */
+export const grantPromiseForRegisteredPayment = async (
+  supabase: SupabaseClient,
+  payment: CrmPayment,
+  requestedBy?: number | null,
+) => {
+  if (!shouldStartPaymentPromise(payment)) return null;
+
+  const organizationId = await resolvePromiseOrganizationId(supabase, payment);
+  if (!organizationId) {
+    console.warn("[PROMISE] sin_organizacion", { paymentId: payment.id });
+    return {
+      outcome: "skipped" as const,
+      reason: "sin_organizacion",
+      expiresAt: null,
+      promiseId: null,
+    };
+  }
+
+  return grantPaymentPromise(supabase, {
+    organizationId,
+    payment,
+    requestedBy: requestedBy ?? payment.submitted_by_agent_id ?? null,
+  });
 };
 
 export const grantPaymentPromise = async (
@@ -295,6 +348,67 @@ export const retryPaymentPromise = async (
   };
 };
 
+const repairFailedEnablePromises = async (
+  supabase: SupabaseClient,
+  organizationId: string,
+) => {
+  const now = new Date().toISOString();
+  const { data: failed, error } = await supabase
+    .from("payment_promises")
+    .select("*")
+    .eq("organization_id", organizationId)
+    .eq("status", "failed")
+    .eq("skip_reason", "onu_enable_failed")
+    .gt("expires_at", now)
+    .limit(20);
+  if (error) throw new Error(error.message);
+  if (!failed?.length) return;
+
+  const { credentials } = await loadSmartOltCredentials(supabase, organizationId);
+  if (!credentials) return;
+
+  for (const row of failed as PromiseRow[]) {
+    try {
+      const stored = (row.onu_external_ids || []).filter(Boolean);
+      const onuIds = stored.length
+        ? stored
+        : (await listClientOnus(supabase, organizationId, row.client_id)).map(
+            (onu) => onu.onu_external_id,
+          );
+      if (onuIds.length === 0) continue;
+
+      let allEnabled = true;
+      for (const onuExternalId of onuIds) {
+        const payload = await getOnuDetails(credentials, onuExternalId);
+        const administrativeStatus = readOnuAdministrativeStatus(payload);
+        if (administrativeStatus) {
+          await updateClientOnuAdministrativeStatus(supabase, {
+            organizationId,
+            onuExternalId,
+            administrativeStatus,
+          });
+        }
+        if (!adminStatusMatchesAction("enable", administrativeStatus)) {
+          allEnabled = false;
+          break;
+        }
+      }
+      if (!allEnabled) continue;
+
+      await supabase
+        .from("payment_promises")
+        .update({ status: "active", skip_reason: null })
+        .eq("id", row.id)
+        .eq("status", "failed");
+    } catch (repairError) {
+      console.warn("[PROMISE] repair_failed", {
+        promiseId: row.id,
+        message: repairError instanceof Error ? repairError.message : repairError,
+      });
+    }
+  }
+};
+
 export const sweepPaymentPromises = async (
   supabase: SupabaseClient,
   organizationId: string,
@@ -323,6 +437,8 @@ export const sweepPaymentPromises = async (
       });
     }
   }
+
+  await repairFailedEnablePromises(supabase, organizationId);
 
   const now = new Date().toISOString();
   const { data: due, error: dueError } = await supabase

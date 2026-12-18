@@ -52,6 +52,51 @@ const readReason = (row: Record<string, unknown>) => {
   return typeof value === "string" && value.trim() ? value.trim() : null;
 };
 
+const RESERVED_RESPONSE_KEYS = new Set([
+  "status",
+  "response",
+  "response_code",
+  "error",
+  "error_code",
+  "queued",
+  "onus",
+]);
+
+/** SmartOLT, en bulk_enable/disable, responde por ONU con un texto, no con un objeto. */
+export const statusFromSmartOltMessage = (value: string) => {
+  const text = value.trim().toLowerCase();
+  if (!text) return "";
+  if (
+    text.includes("not found") ||
+    text.includes("subscription expired") ||
+    text.includes("unable to process") ||
+    text.includes("error")
+  ) {
+    return "failed";
+  }
+  if (text.includes("queued")) return "queued";
+  if (/\b(enabled|disabled|succeeded|success)\b/.test(text)) return "succeeded";
+  return "";
+};
+
+export const readOnuAdministrativeStatus = (payload: unknown) => {
+  const root = asRecord(payload);
+  const details = asRecord(root?.onu_details) || asRecord(root?.response) || root;
+  const value = details?.administrative_status;
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+};
+
+export const adminStatusMatchesAction = (
+  action: "enable" | "disable",
+  administrativeStatus: string | null,
+) => {
+  const normalized = String(administrativeStatus || "")
+    .trim()
+    .toLowerCase();
+  if (!normalized) return false;
+  return action === "enable" ? normalized === "enabled" : normalized === "disabled";
+};
+
 const pushRow = (target: NormalizedOnuResult[], row: Record<string, unknown>, fallbackId = "") => {
   const onuExternalId = readId(row) || fallbackId;
   if (!onuExternalId) return;
@@ -62,6 +107,19 @@ const pushRow = (target: NormalizedOnuResult[], row: Record<string, unknown>, fa
     reason: readReason(row),
     errorCode: typeof row.error_code === "string" ? row.error_code : null,
     attempts: Number(row.attempts) || 0,
+  });
+};
+
+const pushTextRow = (target: NormalizedOnuResult[], onuExternalId: string, message: string) => {
+  const id = onuExternalId.trim();
+  if (!id || RESERVED_RESPONSE_KEYS.has(id)) return;
+  const status = statusFromSmartOltMessage(message) || "queued";
+  target.push({
+    onuExternalId: id,
+    status,
+    reason: status === "failed" ? message.trim() : null,
+    errorCode: status === "failed" ? "onu_enable_failed" : null,
+    attempts: 0,
   });
 };
 
@@ -77,12 +135,14 @@ const walk = (value: unknown, target: NormalizedOnuResult[]) => {
   const record = asRecord(value);
   if (!record) return;
 
-  const looksLikeMap = Object.values(record).every((entry) => asRecord(entry));
-  if (looksLikeMap && Object.keys(record).length > 0) {
-    for (const [key, entry] of Object.entries(record)) {
-      const row = asRecord(entry);
-      if (row) pushRow(target, row, key);
+  for (const [key, entry] of Object.entries(record)) {
+    if (RESERVED_RESPONSE_KEYS.has(key)) continue;
+    if (typeof entry === "string") {
+      pushTextRow(target, key, entry);
+      continue;
     }
+    const row = asRecord(entry);
+    if (row) pushRow(target, row, key);
   }
 };
 
@@ -134,7 +194,7 @@ export const readSmartOltFailure = (payload: unknown) => {
 export const taskStatusFromItems = (statuses: string[]) => {
   if (statuses.length === 0) return "failed";
   const open = statuses.some((status) =>
-    ["pending", "queued", "in_progress", "retrying"].includes(status),
+    ["pending", "queued", "in_progress", "retrying", "no_task"].includes(status),
   );
   if (open) return statuses.every((status) => status === "pending") ? "pending" : "running";
   const succeeded = statuses.filter((status) => status === "succeeded").length;

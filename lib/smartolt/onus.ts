@@ -94,6 +94,26 @@ export const linkClientOnu = async (
   return data;
 };
 
+export const updateClientOnuAdministrativeStatus = async (
+  supabase: SupabaseClient,
+  input: {
+    organizationId: string;
+    onuExternalId: string;
+    administrativeStatus: string;
+  },
+) => {
+  const onuExternalId = assertOnuExternalId(input.onuExternalId);
+  const { error } = await supabase
+    .from("client_onus")
+    .update({
+      administrative_status: input.administrativeStatus,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("organization_id", input.organizationId)
+    .eq("onu_external_id", onuExternalId);
+  if (error) throw new Error(error.message);
+};
+
 export const unlinkClientOnu = async (
   supabase: SupabaseClient,
   input: { organizationId: string; clientId: number; onuExternalId: string },

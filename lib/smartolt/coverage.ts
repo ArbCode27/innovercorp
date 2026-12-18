@@ -120,10 +120,21 @@ export type PaymentPromiseNotice = {
   promiseId: string | null;
 };
 
-export const shouldStartPaymentPromise = (result: {
-  ok: boolean;
-  newlyConciliado?: boolean;
-}) => result.ok && result.newlyConciliado === true;
+/** La promesa arranca al registrar el pago en la tabla, no al conciliarlo en SAE. */
+export const shouldStartPaymentPromise = (payment: {
+  status?: string | null;
+  client_id?: number | null;
+  amount?: number | string | null;
+}) => {
+  const status = String(payment.status || "");
+  const amount = Number(payment.amount);
+  return (
+    Boolean(payment.client_id) &&
+    Number.isFinite(amount) &&
+    amount > 0 &&
+    (status === "EN_PROCESO" || status === "APROBADO")
+  );
+};
 
 export const promiseFailureNotice = (message: string): PaymentPromiseNotice => ({
   outcome: "failed",

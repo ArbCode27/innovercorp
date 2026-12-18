@@ -19,6 +19,7 @@ import {
 import { buildPaymentSuccessMessage } from "@/app/crm/_lib/payment-success-message";
 import { SAE_STAGES } from "@/lib/sae/contract";
 import { maybePrepareSaePayment } from "@/lib/sae/auto-register";
+import { grantPromiseForRegisteredPayment } from "@/lib/smartolt/payment-promise";
 
 type PaymentWithLatestInvoice = Awaited<
   ReturnType<typeof listCrmPayments>
@@ -541,6 +542,15 @@ export async function PUT(req: NextRequest) {
       console.error(
         "[CRM_PAYMENTS] sae_auto_prepare_failed",
         saeError instanceof Error ? saeError.message : saeError,
+      );
+    }
+
+    try {
+      await grantPromiseForRegisteredPayment(supabase, saved, parsed.data.agent_id);
+    } catch (promiseError) {
+      console.error(
+        "[CRM_PAYMENTS] promise_grant_failed",
+        promiseError instanceof Error ? promiseError.message : promiseError,
       );
     }
 

@@ -149,3 +149,13 @@ export const postBulkTaskStatus = async (
     form: { onus_external_ids: externalIds.join(",") },
     timeoutMs: 20_000,
   });
+
+export const getOnuDetails = async (
+  credentials: SmartOltCredentials,
+  onuExternalId: string,
+) =>
+  smartOltRequest(
+    credentials,
+    `/api/onu/get_onu_details/${encodeURIComponent(onuExternalId)}`,
+    { timeoutMs: 15_000 },
+  );

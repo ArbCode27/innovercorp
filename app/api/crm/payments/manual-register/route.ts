@@ -8,6 +8,7 @@ import { buildPaymentSuccessMessage } from "@/app/crm/_lib/payment-success-messa
 import { applyPaymentApprovedLabels } from "@/app/api/crm/_lib/conversation-labels";
 import type { CrmPayment } from "@/app/api/crm/_lib/crm-payments";
 import { maybePrepareSaePayment } from "@/lib/sae/auto-register";
+import { grantPromiseForRegisteredPayment } from "@/lib/smartolt/payment-promise";
 
 const GRAPH_API_VERSION = "v19.0";
 
@@ -388,6 +389,19 @@ export async function POST(req: NextRequest) {
         console.error(
           "[MANUAL_REGISTER] sae_auto_prepare_failed",
           saeError instanceof Error ? saeError.message : saeError,
+        );
+      }
+
+      try {
+        await grantPromiseForRegisteredPayment(
+          supabase,
+          savedPaymentRecord as CrmPayment,
+          agentId,
+        );
+      } catch (promiseError) {
+        console.error(
+          "[MANUAL_REGISTER] promise_grant_failed",
+          promiseError instanceof Error ? promiseError.message : promiseError,
         );
       }
     }

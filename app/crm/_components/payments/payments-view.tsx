@@ -840,7 +840,7 @@ export const PaymentsView = ({
           </h2>
           <p className={`text-sm ${CRM_SURFACES.textMuted}`}>
             {section === "promesas"
-              ? "Habilitación temporal de 48 horas después de conciliar un pago que cubre la mensualidad"
+              ? "Habilitación temporal de 48 horas al registrar un pago que cubre la mensualidad"
               : "Bandeja de comprobantes: entran al registrarlos y se completan con la extracción"}
           </p>
           <div className="mt-3 flex gap-2" role="tablist" aria-label="Sección de pagos">

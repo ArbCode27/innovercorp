@@ -1,10 +1,18 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { SmartOltApiError } from "./errors";
-import { postBulkTaskStatus, postOnuBulkAction, type SmartOltCredentials } from "./http";
 import {
+  getOnuDetails,
+  postBulkTaskStatus,
+  postOnuBulkAction,
+  type SmartOltCredentials,
+} from "./http";
+import { updateClientOnuAdministrativeStatus } from "./onus";
+import {
+  adminStatusMatchesAction,
   chunkExternalIds,
   normalizeOnuResults,
   promiseStatusFromTask,
+  readOnuAdministrativeStatus,
   SMARTOLT_ASYNC_CHUNK,
   SMARTOLT_STATUS_CHUNK,
   taskStatusFromItems,
@@ -36,16 +44,107 @@ export type OnuTaskRow = {
   last_polled_at: string | null;
   counts: unknown;
   error: string | null;
+  requested_at?: string | null;
 };
 
-const OPEN_ITEM_STATUSES = ["pending", "queued", "in_progress", "retrying"];
+const OPEN_ITEM_STATUSES = ["pending", "queued", "in_progress", "retrying", "no_task"];
+const CONFIRM_WAIT_MS = 15 * 60 * 1000;
 
 const countsFor = (results: NormalizedOnuResult[]) => ({
   requested: results.length,
-  queued: results.filter((row) => ["queued", "in_progress", "retrying", "pending"].includes(row.status)).length,
+  queued: results.filter((row) =>
+    ["queued", "in_progress", "retrying", "pending", "no_task"].includes(row.status),
+  ).length,
   succeeded: results.filter((row) => row.status === "succeeded").length,
-  failed: results.filter((row) => !["queued", "in_progress", "retrying", "pending", "succeeded"].includes(row.status)).length,
+  failed: results.filter(
+    (row) =>
+      !["queued", "in_progress", "retrying", "pending", "no_task", "succeeded"].includes(row.status),
+  ).length,
 });
+
+const persistAdminStatus = async (
+  supabase: SupabaseClient,
+  organizationId: string,
+  onuExternalId: string,
+  administrativeStatus: string | null,
+) => {
+  if (!administrativeStatus) return;
+  try {
+    await updateClientOnuAdministrativeStatus(supabase, {
+      organizationId,
+      onuExternalId,
+      administrativeStatus,
+    });
+  } catch (error) {
+    console.warn("[SMARTOLT] admin_status_persist_failed", {
+      onuExternalId,
+      message: error instanceof Error ? error.message : error,
+    });
+  }
+};
+
+/** Si SmartOLT no deja rastro de la tarea, confirma con el estado administrativo de la ONU. */
+export const confirmOnuResultFromAdminStatus = async (
+  supabase: SupabaseClient,
+  input: {
+    organizationId: string;
+    credentials: SmartOltCredentials;
+    action: "enable" | "disable";
+    result: NormalizedOnuResult;
+    requestedAt?: string | null;
+  },
+) => {
+  if (input.result.status === "succeeded") {
+    await persistAdminStatus(
+      supabase,
+      input.organizationId,
+      input.result.onuExternalId,
+      input.action === "enable" ? "Enabled" : "Disabled",
+    );
+    return input.result;
+  }
+
+  if (!["queued", "pending", "no_task"].includes(input.result.status)) {
+    return input.result;
+  }
+
+  try {
+    const payload = await getOnuDetails(input.credentials, input.result.onuExternalId);
+    const administrativeStatus = readOnuAdministrativeStatus(payload);
+    await persistAdminStatus(
+      supabase,
+      input.organizationId,
+      input.result.onuExternalId,
+      administrativeStatus,
+    );
+    if (adminStatusMatchesAction(input.action, administrativeStatus)) {
+      return { ...input.result, status: "succeeded", reason: null, errorCode: null };
+    }
+  } catch (error) {
+    console.warn("[SMARTOLT] onu_details_failed", {
+      onuExternalId: input.result.onuExternalId,
+      message: error instanceof Error ? error.message : error,
+    });
+    return input.result.status === "no_task"
+      ? { ...input.result, status: "queued" }
+      : input.result;
+  }
+
+  if (input.result.status !== "no_task") return input.result;
+
+  const requestedAt = input.requestedAt ? new Date(input.requestedAt).getTime() : 0;
+  const waitedLongEnough = requestedAt > 0 && Date.now() - requestedAt >= CONFIRM_WAIT_MS;
+  if (!waitedLongEnough) {
+    return { ...input.result, status: "queued" };
+  }
+
+  return {
+    ...input.result,
+    status: "failed",
+    reason: input.result.reason || "SmartOLT no dejó la ONU en el estado pedido",
+    errorCode: input.result.errorCode || "onu_enable_failed",
+  };
+};
 
 export const findOpenOnuItems = async (
   supabase: SupabaseClient,
@@ -158,7 +257,18 @@ export const enqueueOnuAction = async (
     if (index > 0) await wait(400);
     try {
       const payload = await postOnuBulkAction(credentials, input.action, chunk, true);
-      results.push(...normalizeOnuResults(payload, chunk));
+      const chunkResults = normalizeOnuResults(payload, chunk);
+      for (const result of chunkResults) {
+        results.push(
+          await confirmOnuResultFromAdminStatus(supabase, {
+            organizationId: input.organizationId,
+            credentials,
+            action: input.action,
+            result,
+            requestedAt: now,
+          }),
+        );
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : "SmartOLT rechazó el lote";
       const errorCode = error instanceof SmartOltApiError ? error.errorCode : null;
@@ -204,7 +314,7 @@ export const syncTaskFromSmartOlt = async (
 ) => {
   const { data: task, error } = await supabase
     .from("smartolt_onu_tasks")
-    .select("id, organization_id, action, mode, source, status, last_polled_at, counts, error")
+    .select("id, organization_id, action, mode, source, status, last_polled_at, counts, error, requested_at")
     .eq("id", taskId)
     .eq("organization_id", organizationId)
     .maybeSingle<OnuTaskRow>();
@@ -247,8 +357,22 @@ export const syncTaskFromSmartOlt = async (
   }
 
   for (const row of rows) {
-    const next = updates.get(row.onu_external_id);
-    if (!next || next.status === row.status) continue;
+    if (!OPEN_ITEM_STATUSES.includes(row.status) && row.status !== "queued") continue;
+    const polled = updates.get(row.onu_external_id) || {
+      onuExternalId: row.onu_external_id,
+      status: row.status,
+      reason: row.error_message,
+      errorCode: row.error_code,
+      attempts: row.attempts,
+    };
+    const next = await confirmOnuResultFromAdminStatus(supabase, {
+      organizationId,
+      credentials,
+      action: task.action,
+      result: polled,
+      requestedAt: task.requested_at,
+    });
+    if (next.status === row.status && next.reason === row.error_message) continue;
     await supabase
       .from("smartolt_onu_task_items")
       .update({
@@ -261,6 +385,7 @@ export const syncTaskFromSmartOlt = async (
       })
       .eq("id", row.id);
     row.status = next.status;
+    row.error_message = next.reason;
   }
 
   const status = taskStatusFromItems(rows.map((row) => row.status));

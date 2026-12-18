@@ -5,7 +5,14 @@ import {
   promiseFailureNotice,
   shouldStartPaymentPromise,
 } from "./coverage";
-import { chunkExternalIds, normalizeOnuResults, taskStatusFromItems } from "./parse";
+import {
+  adminStatusMatchesAction,
+  chunkExternalIds,
+  normalizeOnuResults,
+  readOnuAdministrativeStatus,
+  statusFromSmartOltMessage,
+  taskStatusFromItems,
+} from "./parse";
 
 describe("evaluateMonthlyCoverage", () => {
   it("cubre la mensualidad en dólares", () => {
@@ -71,11 +78,25 @@ describe("evaluateMonthlyCoverage", () => {
 });
 
 describe("shouldStartPaymentPromise", () => {
-  it("solo arranca cuando la conciliación de este llamado es nueva", () => {
-    expect(shouldStartPaymentPromise({ ok: true, newlyConciliado: true })).toBe(true);
-    expect(shouldStartPaymentPromise({ ok: true, newlyConciliado: false })).toBe(false);
-    expect(shouldStartPaymentPromise({ ok: true })).toBe(false);
-    expect(shouldStartPaymentPromise({ ok: false, newlyConciliado: true })).toBe(false);
+  it("arranca al registrar el pago en la tabla, no al conciliar", () => {
+    expect(
+      shouldStartPaymentPromise({ status: "EN_PROCESO", client_id: 12, amount: 30 }),
+    ).toBe(true);
+    expect(
+      shouldStartPaymentPromise({ status: "APROBADO", client_id: 12, amount: 30 }),
+    ).toBe(true);
+    expect(
+      shouldStartPaymentPromise({ status: "RECIBIDO", client_id: 12, amount: 30 }),
+    ).toBe(false);
+    expect(
+      shouldStartPaymentPromise({ status: "EN_PROCESO", client_id: null, amount: 30 }),
+    ).toBe(false);
+    expect(
+      shouldStartPaymentPromise({ status: "EN_PROCESO", client_id: 12, amount: null }),
+    ).toBe(false);
+    expect(
+      shouldStartPaymentPromise({ status: "RECHAZADO", client_id: 12, amount: 30 }),
+    ).toBe(false);
   });
 });
 
@@ -102,6 +123,34 @@ describe("promesa y SmartOLT", () => {
     );
     expect(results.map((row) => row.status)).toEqual(["queued", "failed"]);
     expect(taskStatusFromItems(results.map((row) => row.status))).toBe("running");
+  });
+
+  it("lee el texto por ONU que devuelve bulk_enable", () => {
+    const results = normalizeOnuResults(
+      {
+        status: true,
+        response_code: "success",
+        response: {
+          VSOL00F0D75F: "ONU VSOL00F0D75F enabled",
+          ONU2: "The action was queued and is being processed.",
+          NOSUCHONU: "ONU not found",
+        },
+      },
+      ["VSOL00F0D75F", "ONU2", "NOSUCHONU"],
+    );
+    expect(results.map((row) => row.status)).toEqual(["succeeded", "queued", "failed"]);
+  });
+
+  it("no trata no_task como fallo mientras se confirma el estado de la ONU", () => {
+    expect(taskStatusFromItems(["no_task"])).toBe("running");
+    expect(statusFromSmartOltMessage("ONU VSOL00F0D75F enabled")).toBe("succeeded");
+    expect(adminStatusMatchesAction("enable", "Enabled")).toBe(true);
+    expect(
+      readOnuAdministrativeStatus({
+        status: true,
+        onu_details: { administrative_status: "Enabled" },
+      }),
+    ).toBe("Enabled");
   });
 
   it("un fallo de SmartOLT no se presenta como conciliación deshecha", () => {
