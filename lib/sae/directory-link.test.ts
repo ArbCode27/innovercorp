@@ -218,10 +218,9 @@ describe("decideSaeDirectoryLink", () => {
 });
 
 describe("prepareDirectoryAbonado", () => {
-  it("completa CUA cuando el listado no trae franquicia", () => {
-    expect(prepareDirectoryAbonado(abonado({ franquiciaNombre: null }), "CUA")).toMatchObject({
-      franquiciaNombre: "CUA",
-    });
+  it("no importa un abonado sin franquicia", () => {
+    expect(prepareDirectoryAbonado(abonado({ franquiciaNombre: null }), "CUA")).toBeNull();
+    expect(prepareDirectoryAbonado(abonado({ franquiciaNombre: "  " }), "CUA")).toBeNull();
   });
 
   it("deja fuera una franquicia distinta de CUA", () => {

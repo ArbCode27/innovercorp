@@ -679,8 +679,9 @@ export const SaeIntegrationSettingsSection = ({
       {isAdmin ? (
         <div className="mt-5 space-y-2">
           <p className={`text-sm ${CRM_SURFACES.textMuted}`}>
-            Se importan todos los abonados de la franquicia {SAE_IMPORT_FRANCHISE}, página por
-            página. La ventana de progreso sigue abierta hasta que SAE no devuelve más contratos.
+            Solo se importan los abonados cuya franquicia es {SAE_IMPORT_FRANCHISE}. Si SAE no
+            trae ese nombre, o trae otra franquicia, el contrato no se guarda. La ventana de
+            progreso sigue abierta hasta que SAE no devuelve más contratos de {SAE_IMPORT_FRANCHISE}.
             Si el teléfono coincide, se completa esa ficha de WhatsApp. Si SAE no trae número, el
             cliente queda identificado por su cédula.
           </p>

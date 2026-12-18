@@ -63,6 +63,12 @@ describe("readAbonado", () => {
       franquiciaNombre: "CUA",
     });
   });
+
+  it("lee el nombre de franquicia aunque llegue con otro campo", () => {
+    expect(readAbonado({ nombreFranquicia: "CUA" }).franquiciaNombre).toBe("CUA");
+    expect(readAbonado({ franquicia: "CUA" }).franquiciaNombre).toBe("CUA");
+    expect(readAbonado({ franquicia: { nombre: "CUA" } }).franquiciaNombre).toBe("CUA");
+  });
 });
 
 describe("pickSaeContract", () => {

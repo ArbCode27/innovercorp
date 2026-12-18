@@ -2,7 +2,7 @@ import { phoneLast10 } from "@/lib/phone-match";
 import {
   directoryAccountStatus,
   digitsOnly,
-  keepAbonadoForFranchise,
+  saeFranchiseNamesMatch,
   type SaeAbonadoListItem,
 } from "./contract";
 
@@ -93,16 +93,16 @@ export const buildDirectoryClientPatch = (
   return next;
 };
 
-/** El listado de CUA a veces no repite el nombre de la franquicia. */
+/** Solo entra al padrón si SAE indica esa franquicia. Un valor vacío no se asume. */
 export const prepareDirectoryAbonado = (
   item: SaeAbonadoListItem,
   franchise: string,
 ): SaeAbonadoListItem | null => {
   const expected = String(franchise || "").trim();
   if (!expected) return item;
-  if (!keepAbonadoForFranchise(item.franquiciaNombre, expected)) return null;
-  if (String(item.franquiciaNombre || "").trim()) return item;
-  return { ...item, franquiciaNombre: expected };
+  const current = String(item.franquiciaNombre || "").trim();
+  if (!current || !saeFranchiseNamesMatch(current, expected)) return null;
+  return item;
 };
 
 const createDirectoryClient = (

@@ -222,7 +222,9 @@ export const readAbonado = (raw: unknown): SaeAbonadoListItem => {
     nombreAbonado: textOrNull(row.nombreAbonado),
     franquiciaNombre:
       textOrNull(row.franquiciaNombre) ||
-      textOrNull(asRecord(row.franquicia)?.nombre),
+      textOrNull(row.nombreFranquicia) ||
+      textOrNull(asRecord(row.franquicia)?.nombre) ||
+      (typeof row.franquicia === "string" ? textOrNull(row.franquicia) : null),
     direccionServicio: textOrNull(row.direccionServicio),
     telefono:
       textOrNull(row.telefono) || textOrNull(contacto?.telefono),

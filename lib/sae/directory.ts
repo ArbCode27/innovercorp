@@ -617,7 +617,7 @@ export const importSaeDirectoryPage = async (input: {
       try {
         const detail = await getSaeAbonado(connection.credentials, saeId);
         const item = readDetailAbonado(detail, client);
-        if (item.franquiciaNombre && !isSaeImportFranchise(item.franquiciaNombre)) {
+        if (!isSaeImportFranchise(item.franquiciaNombre)) {
           pageCounts.skipped += 1;
           continue;
         }
