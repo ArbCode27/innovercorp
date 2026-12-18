@@ -3,9 +3,10 @@ import { getAllOnusDetails } from "./http";
 import {
   ONU_CATALOG_PAGE_SIZE,
   ONU_LINK_BATCH,
+  clientSubscriberCode,
   decideOnuLink,
-  isSearchableOnuName,
-  normalizeOnuName,
+  looksLikeSubscriberCode,
+  subscriberOnuKey,
   type CatalogOnu,
 } from "./onu-match";
 import { linkClientOnu } from "./onus";
@@ -25,9 +26,15 @@ export type OnuLinkListItem = {
   clientId: number;
   name: string | null;
   cedula: string | null;
+  subscriberNumber: string | null;
   status: OnuLinkStatus;
   onuExternalIds: string[];
   message: string | null;
+};
+
+export type OnuLinkLog = {
+  status: "ok" | "error" | "skipped";
+  message: string;
 };
 
 const LIST_PAGE_SIZE = 50;
@@ -150,13 +157,18 @@ const enqueueClients = async (
 ) => {
   const { data, error } = await supabase
     .from("clients")
-    .select("id, name")
+    .select("id, name, nro_contrato, sae_abonado_id")
     .eq("organization_id", organizationId)
     .gt("id", afterId)
     .order("id", { ascending: true })
     .limit(ONU_LINK_BATCH);
   if (error) throw new Error(error.message);
-  const clients = (data || []) as { id: number; name: string | null }[];
+  const clients = (data || []) as {
+    id: number;
+    name: string | null;
+    nro_contrato: string | null;
+    sae_abonado_id: string | null;
+  }[];
   if (!clients.length) return { scanned: 0, lastId: afterId };
 
   const ids = clients.map((client) => client.id);
@@ -191,7 +203,12 @@ const enqueueClients = async (
         organization_id: organizationId,
         client_id: client.id,
         status: "pendiente",
-        name_key: normalizeOnuName(client.name),
+        name_key: subscriberOnuKey(
+          clientSubscriberCode({
+            nroContrato: client.nro_contrato,
+            saeAbonadoId: client.sae_abonado_id,
+          }),
+        ),
         onu_external_ids: [],
         message: null,
         updated_at: now,
@@ -241,20 +258,34 @@ const replaceCatalogPage = async (
   }
 };
 
-const loadCatalogByName = async (
-  supabase: SupabaseClient,
-  organizationId: string,
-  nameKeys: string[],
-) => {
-  const byKey = new Map<string, CatalogOnu[]>();
-  for (const group of chunk(nameKeys, QUERY_CHUNK)) {
+const rememberCatalogOnu = (index: Map<string, CatalogOnu[]>, onu: CatalogOnu) => {
+  const keys = new Set<string>();
+  if (looksLikeSubscriberCode(onu.nameKey)) keys.add(onu.nameKey);
+  for (const token of onu.nameKey.split(" ")) {
+    if (looksLikeSubscriberCode(token)) keys.add(token);
+  }
+  for (const key of keys) {
+    const list = index.get(key) || [];
+    if (!list.some((item) => item.uniqueExternalId === onu.uniqueExternalId)) {
+      list.push(onu);
+    }
+    index.set(key, list);
+  }
+};
+
+const loadCatalogBySubscriber = async (supabase: SupabaseClient, organizationId: string) => {
+  const index = new Map<string, CatalogOnu[]>();
+  const pageSize = 1000;
+  let from = 0;
+  for (;;) {
     const { data, error } = await supabase
       .from("smartolt_onu_catalog")
       .select("unique_external_id, name, name_key, sn, olt_name, administrative_status")
       .eq("organization_id", organizationId)
-      .in("name_key", group);
+      .range(from, from + pageSize - 1);
     if (error) throw new Error(error.message);
-    for (const row of data || []) {
+    const rows = data || [];
+    for (const row of rows) {
       const nameKey = String(row.name_key || "");
       const onu: CatalogOnu = {
         uniqueExternalId: String(row.unique_external_id || ""),
@@ -267,12 +298,12 @@ const loadCatalogByName = async (
           : null,
       };
       if (!onu.uniqueExternalId) continue;
-      const list = byKey.get(nameKey) || [];
-      list.push(onu);
-      byKey.set(nameKey, list);
+      rememberCatalogOnu(index, onu);
     }
+    if (rows.length < pageSize) break;
+    from += pageSize;
   }
-  return byKey;
+  return index;
 };
 
 const loadOnuOwners = async (
@@ -323,6 +354,31 @@ const countSiblings = async (
 type PendingClient = {
   clientId: number;
   name: string | null;
+  subscriberNumber: string | null;
+};
+
+type MatchLog = OnuLinkLog;
+
+const linkLog = (input: {
+  subscriber: string | null;
+  name: string | null;
+  outcome: "vinculada" | "no encontrada" | "conflicto";
+  detail?: string | null;
+}): MatchLog => {
+  const who = [input.subscriber || "sin número", input.name].filter(Boolean).join(" · ");
+  if (input.outcome === "vinculada") {
+    return { status: "ok", message: `${who} · vinculada` };
+  }
+  if (input.outcome === "conflicto") {
+    return {
+      status: "error",
+      message: `${who} · conflicto${input.detail ? ` · ${input.detail}` : ""}`,
+    };
+  }
+  return {
+    status: "error",
+    message: `${who} · no encontrada${input.detail ? ` · ${input.detail}` : ""}`,
+  };
 };
 
 const matchBatch = async (
@@ -332,7 +388,7 @@ const matchBatch = async (
 ) => {
   const { data, error } = await supabase
     .from("smartolt_onu_link_items")
-    .select("client_id, clients(name)")
+    .select("client_id, clients(name, nro_contrato, sae_abonado_id)")
     .eq("organization_id", organizationId)
     .eq("status", "pendiente")
     .gt("client_id", afterId)
@@ -345,13 +401,23 @@ const matchBatch = async (
     const clientId = Number(row.client_id);
     if (!Number.isInteger(clientId) || clientId <= 0) continue;
     const client = Array.isArray(row.clients) ? row.clients[0] : row.clients;
-    const name =
-      client && typeof client === "object" && "name" in client && client.name
-        ? String(client.name)
+    const record = client && typeof client === "object" ? client : null;
+    const name = record && "name" in record && record.name ? String(record.name) : null;
+    const nroContrato =
+      record && "nro_contrato" in record && record.nro_contrato
+        ? String(record.nro_contrato)
         : null;
-    pending.push({ clientId, name });
+    const saeAbonadoId =
+      record && "sae_abonado_id" in record && record.sae_abonado_id
+        ? String(record.sae_abonado_id)
+        : null;
+    pending.push({
+      clientId,
+      name,
+      subscriberNumber: clientSubscriberCode({ nroContrato, saeAbonadoId }),
+    });
   }
-  if (!pending.length) return { scanned: 0, lastId: afterId };
+  if (!pending.length) return { scanned: 0, lastId: afterId, logs: [] as MatchLog[] };
 
   const ownedResult = await supabase
     .from("client_onus")
@@ -375,7 +441,7 @@ const matchBatch = async (
   const now = new Date().toISOString();
   const keyed = pending.map((client) => ({
     ...client,
-    nameKey: normalizeOnuName(client.name),
+    nameKey: subscriberOnuKey(client.subscriberNumber),
   }));
   for (const group of chunk(keyed, 200)) {
     const { error: nameError } = await supabase.from("smartolt_onu_link_items").upsert(
@@ -391,10 +457,10 @@ const matchBatch = async (
     if (nameError) throw new Error(nameError.message);
   }
 
-  const searchable = [...new Set(keyed.map((client) => client.nameKey).filter(isSearchableOnuName))];
+  const searchable = [...new Set(keyed.map((client) => client.nameKey).filter(looksLikeSubscriberCode))];
   const [siblings, catalog] = await Promise.all([
     countSiblings(supabase, organizationId, searchable),
-    loadCatalogByName(supabase, organizationId, searchable),
+    loadCatalogBySubscriber(supabase, organizationId),
   ]);
   const externalIds = [...catalog.values()].flat().map((onu) => onu.uniqueExternalId);
   const owners = await loadOnuOwners(supabase, organizationId, externalIds);
@@ -405,6 +471,7 @@ const matchBatch = async (
     onuExternalIds: string[];
     message: string | null;
   }> = [];
+  const logs: MatchLog[] = [];
 
   await mapPool(keyed, 8, async (client) => {
     const alreadyLinked = ownedByClient.get(client.clientId);
@@ -415,11 +482,18 @@ const matchBatch = async (
         onuExternalIds: alreadyLinked,
         message: null,
       });
+      logs.push(
+        linkLog({
+          subscriber: client.subscriberNumber,
+          name: client.name,
+          outcome: "vinculada",
+        }),
+      );
       return;
     }
 
     const decision = decideOnuLink({
-      clientName: client.name,
+      subscriberNumber: client.subscriberNumber,
       siblingClientCount: Math.max(0, (siblings.get(client.nameKey) || 0) - 1),
       onus: catalog.get(client.nameKey) || [],
       ownerByOnu: owners,
@@ -445,26 +519,51 @@ const matchBatch = async (
           onuExternalIds: decision.onus.map((onu) => onu.uniqueExternalId),
           message: null,
         });
+        logs.push(
+          linkLog({
+            subscriber: client.subscriberNumber,
+            name: client.name,
+            outcome: "vinculada",
+          }),
+        );
       } catch (linkError) {
+        const message =
+          linkError instanceof Error
+            ? linkError.message
+            : "La ONU ya está vinculada a otro cliente";
         updates.push({
           clientId: client.clientId,
           status: "conflicto",
           onuExternalIds: [],
-          message:
-            linkError instanceof Error
-              ? linkError.message
-              : "La ONU ya está vinculada a otro cliente",
+          message,
         });
+        logs.push(
+          linkLog({
+            subscriber: client.subscriberNumber,
+            name: client.name,
+            outcome: "conflicto",
+            detail: message,
+          }),
+        );
       }
       return;
     }
 
+    const detail = "message" in decision ? decision.message : null;
     updates.push({
       clientId: client.clientId,
       status: decision.status,
       onuExternalIds: [],
-      message: decision.status === "conflicto" ? decision.message : null,
+      message: detail,
     });
+    logs.push(
+      linkLog({
+        subscriber: client.subscriberNumber,
+        name: client.name,
+        outcome: decision.status === "conflicto" ? "conflicto" : "no encontrada",
+        detail,
+      }),
+    );
   });
 
   for (const group of chunk(updates, 200)) {
@@ -482,7 +581,7 @@ const matchBatch = async (
     if (updateError) throw new Error(updateError.message);
   }
 
-  return { scanned: pending.length, lastId: pending[pending.length - 1].clientId };
+  return { scanned: pending.length, lastId: pending[pending.length - 1].clientId, logs };
 };
 
 export const advanceOnuLinkRun = async (input: {
@@ -515,6 +614,12 @@ export const advanceOnuLinkRun = async (input: {
     page = run.page;
     catalogPages = readCatalogPages(run.counts);
   } else {
+    const { error: resetError } = await input.supabase
+      .from("smartolt_onu_link_items")
+      .update({ status: "pendiente", message: null, updated_at: new Date().toISOString() })
+      .eq("organization_id", input.organizationId)
+      .in("status", ["no_encontrado", "conflicto"]);
+    if (resetError) throw new Error(resetError.message);
     runId = await openRun(input.supabase, input.organizationId);
   }
 
@@ -550,6 +655,7 @@ export const advanceOnuLinkRun = async (input: {
       page: result.page,
       done: result.done,
       counts,
+      logs: [] as OnuLinkLog[],
     };
   };
 
@@ -557,7 +663,7 @@ export const advanceOnuLinkRun = async (input: {
     if (phase === "enqueue") {
       const enqueued = await enqueueClients(input.supabase, input.organizationId, cursorValue);
       const finished = enqueued.scanned < ONU_LINK_BATCH;
-      return persist({
+      const saved = await persist({
         status: "incomplete",
         phase: finished ? "catalog" : "enqueue",
         cursor: finished ? cursorFor("catalog", 1) : cursorFor("enqueue", enqueued.lastId),
@@ -565,6 +671,15 @@ export const advanceOnuLinkRun = async (input: {
         done: false,
         catalogPages,
       });
+      return {
+        ...saved,
+        logs: [
+          {
+            status: "skipped" as const,
+            message: `En cola · ${enqueued.scanned} clientes revisados`,
+          },
+        ],
+      };
     }
 
     if (phase === "catalog") {
@@ -584,7 +699,7 @@ export const advanceOnuLinkRun = async (input: {
         !catalogPage.paginated ||
         catalogPage.onus.length < ONU_CATALOG_PAGE_SIZE ||
         (knownPages !== null && catalogPage.page >= knownPages);
-      return persist({
+      const saved = await persist({
         status: "incomplete",
         phase: finished ? "match" : "catalog",
         cursor: finished ? cursorFor("match", 0) : cursorFor("catalog", catalogPage.page + 1),
@@ -592,11 +707,20 @@ export const advanceOnuLinkRun = async (input: {
         done: false,
         catalogPages: knownPages,
       });
+      return {
+        ...saved,
+        logs: [
+          {
+            status: "skipped" as const,
+            message: `Inventario · página ${catalogPage.page} · ${catalogPage.onus.length} ONU`,
+          },
+        ],
+      };
     }
 
     const matched = await matchBatch(input.supabase, input.organizationId, cursorValue);
     const finished = matched.scanned < ONU_LINK_BATCH;
-    return persist({
+    const saved = await persist({
       status: finished ? "done" : "incomplete",
       phase: "match",
       cursor: finished ? null : cursorFor("match", matched.lastId),
@@ -604,6 +728,7 @@ export const advanceOnuLinkRun = async (input: {
       done: finished,
       catalogPages,
     });
+    return { ...saved, logs: matched.logs };
   } catch (error) {
     const message = error instanceof Error ? error.message : "No se pudo vincular las ONU";
     const failed = await persist({
@@ -655,7 +780,9 @@ export const listOnuLinkItems = async (input: {
   const from = (page - 1) * LIST_PAGE_SIZE;
   const { data, error, count } = await input.supabase
     .from("smartolt_onu_link_items")
-    .select("client_id, status, onu_external_ids, message, clients(name, cedula)", {
+    .select(
+      "client_id, status, onu_external_ids, message, clients(name, cedula, nro_contrato, sae_abonado_id)",
+      {
       count: "exact",
     })
     .eq("organization_id", input.organizationId)
@@ -671,6 +798,16 @@ export const listOnuLinkItems = async (input: {
       clientId: Number(row.client_id),
       name: record && "name" in record && record.name ? String(record.name) : null,
       cedula: record && "cedula" in record && record.cedula ? String(record.cedula) : null,
+      subscriberNumber: clientSubscriberCode({
+        nroContrato:
+          record && "nro_contrato" in record && record.nro_contrato
+            ? String(record.nro_contrato)
+            : null,
+        saeAbonadoId:
+          record && "sae_abonado_id" in record && record.sae_abonado_id
+            ? String(record.sae_abonado_id)
+            : null,
+      }),
       status,
       onuExternalIds: Array.isArray(row.onu_external_ids)
         ? row.onu_external_ids.map((id) => String(id))

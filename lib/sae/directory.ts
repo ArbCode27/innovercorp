@@ -270,6 +270,7 @@ const insertClient = async (
     account: directoryAccountStatus(item.estado),
     cedula: digitsOnly(item.cedula) || null,
     sae_abonado_id: String(item.abonadoId || "").trim() || null,
+    nro_contrato: item.nroContrato,
     franquicia: item.franquiciaNombre,
     organization_id: organizationId,
     color: "#4f8ef7",

@@ -88,6 +88,7 @@ export const buildDirectoryClientPatch = (
   if (isBlank(existing.plan)) next.plan = "Sin asignar";
   if (isBlank(existing.account)) next.account = directoryAccountStatus(item.estado);
   if (isBlank(existing.sae_abonado_id) && saeId) next.sae_abonado_id = saeId;
+  if (item.nroContrato) next.nro_contrato = item.nroContrato;
   if (item.franquiciaNombre) next.franquicia = item.franquiciaNombre;
   if (isBlank(existing.phone) && phone) next.phone = phone;
   return next;

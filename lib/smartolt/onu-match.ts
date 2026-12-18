@@ -12,7 +12,7 @@ export type CatalogOnu = {
 
 export type OnuLinkDecision =
   | { status: "pendiente" }
-  | { status: "no_encontrado" }
+  | { status: "no_encontrado"; message?: string }
   | { status: "conflicto"; message: string }
   | { status: "vinculado"; onus: CatalogOnu[] };
 
@@ -40,21 +40,54 @@ export const normalizeOnuName = (value: string | null | undefined) =>
 /** Un nombre vacío o de una sola letra no se busca en la OLT. */
 export const isSearchableOnuName = (nameKey: string) => nameKey.length > 1;
 
+/** Clave de ONU para un número de abonado: CU001625 y cu-001625 quedan iguales. */
+export const subscriberOnuKey = (value: string | null | undefined) =>
+  normalizeOnuName(String(value || "").replace(/[\s-]/g, ""));
+
+export const looksLikeSubscriberCode = (value: string | null | undefined) =>
+  /^[a-z]{1,6}\d{3,12}$/.test(subscriberOnuKey(value));
+
+export const clientSubscriberCode = (client: {
+  nroContrato?: string | null;
+  saeAbonadoId?: string | null;
+}) => {
+  const contract = String(client.nroContrato || "").trim();
+  if (looksLikeSubscriberCode(contract)) return contract;
+  const saeId = String(client.saeAbonadoId || "").trim();
+  if (looksLikeSubscriberCode(saeId)) return saeId;
+  return null;
+};
+
+/** La ONU puede llamarse CU001625 o "CU001625 Nombre". */
+export const onuMatchesSubscriber = (onuNameKey: string, subscriberKey: string) => {
+  if (!subscriberKey || !onuNameKey) return false;
+  if (onuNameKey === subscriberKey) return true;
+  return onuNameKey.split(" ").includes(subscriberKey);
+};
+
 export const decideOnuLink = (input: {
-  clientName: string | null;
+  subscriberNumber: string | null;
   siblingClientCount: number;
   onus: CatalogOnu[];
   ownerByOnu: ReadonlyMap<string, number | null>;
   clientId: number;
 }): OnuLinkDecision => {
-  const nameKey = normalizeOnuName(input.clientName);
-  if (!isSearchableOnuName(nameKey)) return { status: "pendiente" };
+  const subscriberKey = subscriberOnuKey(input.subscriberNumber);
+  const label = String(input.subscriberNumber || "").trim();
+  if (!looksLikeSubscriberCode(subscriberKey)) {
+    return { status: "no_encontrado", message: "Sin número de abonado" };
+  }
   if (input.siblingClientCount > 0) {
-    return { status: "conflicto", message: "Hay más de un cliente con este nombre" };
+    return {
+      status: "conflicto",
+      message: `Hay más de un cliente con el número ${label}`,
+    };
   }
 
-  const matches = input.onus.filter((onu) => onu.nameKey === nameKey);
-  if (!matches.length) return { status: "no_encontrado" };
+  const matches = input.onus.filter((onu) => onuMatchesSubscriber(onu.nameKey, subscriberKey));
+  if (!matches.length) {
+    return { status: "no_encontrado", message: `No hay una ONU con el número ${label}` };
+  }
 
   const taken = matches.find((onu) => {
     const owner = input.ownerByOnu.get(onu.uniqueExternalId);

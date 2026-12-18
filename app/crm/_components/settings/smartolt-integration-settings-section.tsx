@@ -1,10 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2, RadioTower } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -31,9 +39,15 @@ type OnuLinkListItem = {
   clientId: number;
   name: string | null;
   cedula: string | null;
+  subscriberNumber: string | null;
   status: OnuLinkStatus;
   onuExternalIds: string[];
   message: string | null;
+};
+
+type OnuLinkLog = {
+  status: "ok" | "error" | "skipped";
+  message: string;
 };
 
 const LINK_FILTERS: Array<{ id: OnuLinkStatus; label: string }> = [
@@ -85,6 +99,12 @@ export const SmartOltIntegrationSettingsSection = ({
   const [isLoadingLinks, setIsLoadingLinks] = useState(false);
   const [isLinking, setIsLinking] = useState(false);
   const [linkLabel, setLinkLabel] = useState("");
+  const [linkOpen, setLinkOpen] = useState(false);
+  const [linkLogs, setLinkLogs] = useState<OnuLinkLog[]>([]);
+  const [linkModalCounts, setLinkModalCounts] = useState<OnuLinkCounts | null>(null);
+  const [linkModalError, setLinkModalError] = useState<string | null>(null);
+  const [linkDone, setLinkDone] = useState(false);
+  const linkLogRef = useRef<HTMLUListElement | null>(null);
 
   const load = useCallback(async () => {
     if (!currentAgent) return;
@@ -144,9 +164,20 @@ export const SmartOltIntegrationSettingsSection = ({
     void loadLinks();
   }, [loadLinks]);
 
+  useEffect(() => {
+    const list = linkLogRef.current;
+    if (!list) return;
+    list.scrollTop = list.scrollHeight;
+  }, [linkLogs]);
+
   const handleLink = async () => {
     if (!currentAgent || !isAdmin || isLinking) return;
     setIsLinking(true);
+    setLinkOpen(true);
+    setLinkLogs([]);
+    setLinkModalCounts(null);
+    setLinkModalError(null);
+    setLinkDone(false);
     let runId: string | null = null;
     try {
       for (;;) {
@@ -166,13 +197,20 @@ export const SmartOltIntegrationSettingsSection = ({
           phase?: string;
           page?: number;
           counts?: OnuLinkCounts;
+          logs?: OnuLinkLog[];
         };
         if (!response.ok) throw new Error(payload.error || "No se pudieron vincular las ONU");
         runId = payload.runId || runId;
         const progress = formatLinkProgress(payload.counts);
         setLinkLabel(`${phaseLabel(payload.phase, payload.page)}: ${progress}`);
         setLinkCounts(payload.counts || null);
+        setLinkModalCounts(payload.counts || null);
+        const pageLogs = (payload.logs || []).filter((item) => item.message);
+        if (pageLogs.length) {
+          setLinkLogs((current) => [...current, ...pageLogs]);
+        }
         if (payload.done) {
+          setLinkDone(true);
           toast.success(`Vinculación lista. ${progress}.`);
           break;
         }
@@ -184,7 +222,10 @@ export const SmartOltIntegrationSettingsSection = ({
         await loadLinks();
       }
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "No se pudieron vincular las ONU");
+      const message = error instanceof Error ? error.message : "No se pudieron vincular las ONU";
+      setLinkModalError(message);
+      setLinkDone(true);
+      toast.error(message);
     } finally {
       setIsLinking(false);
     }
@@ -317,12 +358,12 @@ export const SmartOltIntegrationSettingsSection = ({
         <div className="mt-6 space-y-3">
           <div>
             <h4 className={`text-sm font-medium ${CRM_SURFACES.textPrimary}`}>
-              Vincular ONU por nombre
+              Vincular ONU por número de abonado
             </h4>
             <p className={`mt-1 text-sm ${CRM_SURFACES.textMuted}`}>
-              Los clientes sin ONU entran a la cola. Cada tanda cruza 500 nombres con el
-              inventario de SmartOLT. Si el nombre coincide, la ONU queda vinculada. Si no está
-              en la OLT, queda como no encontrado.
+              Cada cliente se cruza con la ONU que tiene su número de abonado, por ejemplo
+              CU001625. El nombre de la persona no se usa. El progreso muestra si cada uno quedó
+              vinculado o cuál fue el error.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -330,7 +371,7 @@ export const SmartOltIntegrationSettingsSection = ({
               type="button"
               disabled={isLinking}
               onClick={() => void handleLink()}
-              aria-label="Vincular ONUs por nombre">
+              aria-label="Vincular ONUs por número de abonado">
               {isLinking ? linkLabel || "Vinculando…" : "Vincular ONUs"}
             </Button>
             <Button
@@ -371,6 +412,7 @@ export const SmartOltIntegrationSettingsSection = ({
               <TableHeader>
                 <TableRow>
                   <TableHead>Cliente</TableHead>
+                  <TableHead>Abonado</TableHead>
                   <TableHead>Cédula</TableHead>
                   <TableHead>Estado</TableHead>
                   <TableHead>ONU</TableHead>
@@ -380,6 +422,7 @@ export const SmartOltIntegrationSettingsSection = ({
                 {linkItems.map((item) => (
                   <TableRow key={item.clientId}>
                     <TableCell>{item.name || "Sin nombre"}</TableCell>
+                    <TableCell className="font-mono text-xs">{item.subscriberNumber || "—"}</TableCell>
                     <TableCell>{item.cedula || "—"}</TableCell>
                     <TableCell>
                       <Badge variant="secondary">{statusLabel(item.status)}</Badge>
@@ -426,6 +469,89 @@ export const SmartOltIntegrationSettingsSection = ({
           ) : null}
         </div>
       ) : null}
+
+      <Dialog
+        open={linkOpen}
+        onOpenChange={(open) => {
+          if (isLinking) return;
+          setLinkOpen(open);
+        }}>
+        <DialogContent
+          className="max-h-[85vh] overflow-y-auto sm:max-w-lg"
+          showCloseButton={!isLinking}
+          onEscapeKeyDown={(event) => {
+            if (isLinking) event.preventDefault();
+          }}
+          onPointerDownOutside={(event) => {
+            if (isLinking) event.preventDefault();
+          }}>
+          <DialogHeader>
+            <DialogTitle>Vinculando ONU por número de abonado</DialogTitle>
+            <DialogDescription>
+              {linkModalError
+                ? "La vinculación se detuvo."
+                : linkDone
+                  ? "Terminó la revisión de los números de abonado."
+                  : linkLabel || "Preparando la cola y el inventario de SmartOLT."}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <progress
+              className="h-2 w-full overflow-hidden rounded-full accent-emerald-600"
+              {...(isLinking ? {} : { value: 100 })}
+              max={100}
+              aria-label="Progreso de la vinculación de ONU"
+            />
+            <p className={`text-sm ${CRM_SURFACES.textPrimary}`} aria-live="polite">
+              {isLinking ? (
+                <Loader2 className="mr-2 inline size-4 animate-spin" aria-hidden="true" />
+              ) : null}
+              {linkModalCounts ? formatLinkProgress(linkModalCounts) : "Esperando la primera tanda"}
+            </p>
+            {linkModalError ? (
+              <p className="text-sm text-red-700 dark:text-red-300" role="alert">
+                {linkModalError}
+              </p>
+            ) : null}
+            <ul
+              ref={linkLogRef}
+              className={`max-h-64 space-y-1 overflow-y-auto rounded-lg border px-3 py-2 text-xs ${CRM_SURFACES.border}`}
+              aria-label="Registro de vinculación ONU"
+              aria-live="polite">
+              {linkLogs.length ? (
+                linkLogs.map((entry, index) => (
+                  <li
+                    key={`${index}-${entry.message}`}
+                    className={
+                      entry.status === "error"
+                        ? "text-red-700 dark:text-red-300"
+                        : entry.status === "ok"
+                          ? "text-emerald-700 dark:text-emerald-300"
+                          : CRM_SURFACES.textMuted
+                    }>
+                    {entry.message}
+                  </li>
+                ))
+              ) : (
+                <li className={CRM_SURFACES.textMuted}>
+                  Cada cliente aparece aquí con su número, por ejemplo CU001625.
+                </li>
+              )}
+            </ul>
+          </div>
+          <DialogFooter>
+            {isLinking ? (
+              <p className={`text-xs ${CRM_SURFACES.textMuted}`}>
+                Esta ventana sigue abierta hasta terminar la cola.
+              </p>
+            ) : (
+              <Button type="button" onClick={() => setLinkOpen(false)}>
+                Cerrar
+              </Button>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </section>
   );
 };

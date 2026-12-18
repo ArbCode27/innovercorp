@@ -148,6 +148,7 @@ const fillExisting = (
   if (blank(existing.plan)) next.plan = "Sin asignar";
   if (blank(existing.account)) next.account = directoryAccountStatus(person.estado);
   if (blank(existing.sae_abonado_id) && saeId) next.sae_abonado_id = saeId;
+  if (person.nroContrato) next.nro_contrato = person.nroContrato;
   if (person.franquiciaNombre) next.franquicia = person.franquiciaNombre;
   if (blank(existing.phone) && phone) next.phone = phone;
   if (blank(existing.whatsapp_id) && phone) next.whatsapp_id = phone;
@@ -172,6 +173,7 @@ const insertClient = async (
     account: directoryAccountStatus(person.estado),
     cedula: digitsOnly(person.cedula) || null,
     sae_abonado_id: String(person.abonadoId || "").trim() || null,
+    nro_contrato: person.nroContrato,
     franquicia: person.franquiciaNombre,
     organization_id: organizationId,
     color: color.color,
