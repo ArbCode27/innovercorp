@@ -110,7 +110,7 @@ const FINALIZE_LEADING_FILLER_RE =
 
 const FINALIZE_NAME_RE = /^[\p{L}][\p{L}\s.'’-]{1,79}$/u;
 
-const TECHNICIAN_LIST_OFFER_RE = /listado de tickets pendientes/i;
+const TECHNICIAN_LIST_OFFER_RE = /listado de tickets(?: e instalaciones)? pendientes/i;
 
 const TECHNICIAN_GREETING_RE =
   /^(hola|buenas|buen(os|as)\s+(d[ií]as|tardes|noches)|saludos)([!.,\s].*)?$/i;

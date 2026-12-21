@@ -1,5 +1,6 @@
 import {
   asRecord,
+  digitsOnly,
   parseSaeMoney,
   paymentAmountForSae,
   readSaeCambioFromMetadata,
@@ -8,17 +9,23 @@ import {
 export const PROMISE_DURATION_MS = 48 * 60 * 60 * 1000;
 const MONTHLY_TOLERANCE = 0.01;
 
-/** Al vencer la promesa, un resto de hasta este monto deja el servicio habilitado. */
-export const PROMISE_KEEP_ENABLED_MAX_DEBT_USD = 0.8;
+export const PROMISE_OPEN_STATUSES = ["pending_enable", "active", "partial"] as const;
+export const PROMISE_BLOCKING_STATUSES = [
+  "pending_enable",
+  "active",
+  "partial",
+  "failed",
+  "expired",
+] as const;
+export const PROMISE_EXPIRABLE_STATUSES = [
+  "pending_enable",
+  "active",
+  "partial",
+  "failed",
+] as const;
 
-export type PromiseExpiryDecision = "retry" | "keep_enabled" | "disable";
-
-export type PromiseExpirySnapshot = {
-  confirmed: boolean;
-  debt: number | null;
-  clear: boolean;
-  paymentInReview?: boolean;
-};
+export const EXPIRED_PROMISE_LABEL = "Promesa vencida";
+export const EXPIRED_PROMISE_MESSAGE = "La promesa de 48 horas ya venció";
 
 export type MonthlyCoverageReason =
   | "ok"
@@ -132,20 +139,78 @@ export type PaymentPromiseNotice = {
   promiseId: string | null;
 };
 
-/** La promesa arranca al registrar el pago en la tabla, no al conciliarlo en SAE. */
-export const shouldStartPaymentPromise = (payment: {
+export type PromisePaymentFields = {
   status?: string | null;
   client_id?: number | null;
   amount?: number | string | null;
-}) => {
-  const status = String(payment.status || "");
+  cedula?: string | null;
+  bank?: string | null;
+  transaction_code?: string | null;
+  client_name?: string | null;
+  wispro_client_id?: string | null;
+  receipt_metadata?: unknown;
+};
+
+const hasText = (value: unknown) => Boolean(String(value ?? "").trim());
+
+export const isPaymentCompleteForPromise = (payment: PromisePaymentFields) => {
   const amount = Number(payment.amount);
   return (
-    Boolean(payment.client_id) &&
     Number.isFinite(amount) &&
     amount > 0 &&
-    (status === "EN_PROCESO" || status === "APROBADO")
+    Boolean(digitsOnly(payment.cedula)) &&
+    hasText(payment.bank) &&
+    hasText(payment.transaction_code) &&
+    hasText(payment.client_name)
   );
+};
+
+export const isPromiseEligibleStatus = (status?: string | null) => {
+  const value = String(status || "");
+  return value === "EN_PROCESO" || value === "ERROR";
+};
+
+export const readPaymentSaeAbonadoId = (payment: PromisePaymentFields) => {
+  const meta = asRecord(payment.receipt_metadata);
+  return typeof meta?.sae_abonado_id === "string" ? meta.sae_abonado_id.trim() : "";
+};
+
+/** Pago Wispro: tiene ficha Wispro y no tiene abonado SAE. */
+export const isWisproPayment = (
+  payment: PromisePaymentFields,
+  client?: { wispro_id?: string | null; sae_abonado_id?: string | null } | null,
+) => {
+  const hasSae = Boolean(
+    readPaymentSaeAbonadoId(payment) || String(client?.sae_abonado_id || "").trim(),
+  );
+  if (hasSae) return false;
+  return Boolean(
+    String(payment.wispro_client_id || "").trim() || String(client?.wispro_id || "").trim(),
+  );
+};
+
+/** La promesa arranca al registrar el pago completo en la tabla, no al conciliarlo en SAE. */
+export const shouldStartPaymentPromise = (payment: PromisePaymentFields) =>
+  isPromiseEligibleStatus(payment.status) &&
+  isPaymentCompleteForPromise(payment) &&
+  !isWisproPayment(payment);
+
+export const shouldMarkPromiseExpired = (
+  status: string,
+  expiresAt: string,
+  now = Date.now(),
+) => {
+  if (!(PROMISE_EXPIRABLE_STATUSES as readonly string[]).includes(status)) return false;
+  const expiresMs = new Date(expiresAt).getTime();
+  return Number.isFinite(expiresMs) && expiresMs <= now;
+};
+
+export const expiredPromiseBannerText = (count: number) => {
+  if (!Number.isFinite(count) || count <= 0) return null;
+  if (count === 1) {
+    return "Hay 1 promesa de pago vencida. Revísala para confirmar si el cliente pagó o si hay que cortar el servicio.";
+  }
+  return `Hay ${count} promesas de pago vencidas. Revísalas para confirmar si los clientes pagaron o si hay que cortar el servicio.`;
 };
 
 export const promiseFailureNotice = (message: string): PaymentPromiseNotice => ({
@@ -163,36 +228,15 @@ export const PROMISE_REASON_LABELS: Record<string, string> = {
   sin_tasa: "Falta la tasa para comparar el monto en bolívares",
   sin_onu: "El cliente no tiene una ONU vinculada",
   sin_cliente: "El pago no está vinculado a un cliente",
-  promesa_activa: "Ya tiene una promesa activa",
+  promesa_activa: "Ya tiene una promesa abierta o vencida",
   smartolt_no_conectado: "SmartOLT no está conectado",
+  sae_no_conectado: "SAE no está conectado",
+  pago_wispro: "El pago es de Wispro",
+  pago_incompleto: "El comprobante aún no está completo",
   onu_enable_failed: "No se pudo habilitar la ONU",
   onu_busy: "La ONU ya tiene otra operación en curso",
   forbidden: "La OLT no admite el cambio o la API key es de solo lectura",
   saldo_residual: "Saldo residual de hasta USD 0.80",
-};
-
-export const remainingPromiseDebtUsd = (snapshot: PromiseExpirySnapshot) => {
-  if (!snapshot.confirmed) return null;
-  if (snapshot.debt != null && Number.isFinite(snapshot.debt)) {
-    return roundMoney(snapshot.debt);
-  }
-  if (snapshot.clear) return 0;
-  return null;
-};
-
-/**
- * Cierra la promesa con el saldo SAE en vivo.
- * Sin confirmación, o con un pago aún en revisión y deuda mayor al umbral, se reintenta.
- */
-export const promiseExpiryDecision = (
-  snapshot: PromiseExpirySnapshot,
-): PromiseExpiryDecision => {
-  if (!snapshot.confirmed) return "retry";
-  const remaining = remainingPromiseDebtUsd(snapshot);
-  if (remaining == null) return "retry";
-  if (remaining <= PROMISE_KEEP_ENABLED_MAX_DEBT_USD) return "keep_enabled";
-  if (snapshot.paymentInReview) return "retry";
-  return "disable";
 };
 
 export const paymentPromiseNoticeText = (notice: PaymentPromiseNotice | null | undefined) => {
@@ -210,6 +254,7 @@ export const PROMISE_SERVICE_ON_STATUSES = [
   "active",
   "partial",
   "kept_enabled",
+  "expired",
 ] as const;
 
 export const canDisablePaymentPromise = (status: string) =>

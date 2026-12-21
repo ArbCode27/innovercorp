@@ -32,6 +32,8 @@ const mockCaso = (id: string, status: CrmWisproCaso["status"]): CrmWisproCaso =>
   windowEnd: null,
   lastTechnicianReportAt: null,
   lastTechnicianReportKey: null,
+  createdAt: null,
+  updatedAt: null,
 });
 
 describe("Tickets default status filter", () => {
@@ -48,9 +50,8 @@ describe("Tickets default status filter", () => {
       mockCaso("5", "cancelled"),
     ];
 
-    const filterStatus = DEFAULT_TICKET_STATUS_FILTER;
-    const filtered = list.filter((caso) =>
-      filterStatus !== "all" ? caso.status === filterStatus : true,
+    const filtered = list.filter(
+      (caso) => caso.status === DEFAULT_TICKET_STATUS_FILTER,
     );
 
     expect(filtered).toHaveLength(2);

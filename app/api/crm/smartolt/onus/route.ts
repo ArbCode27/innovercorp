@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { linkClientOnu, listClientOnus, unlinkClientOnu } from "@/lib/smartolt/onus";
+import { refreshPromisesOnRead } from "@/lib/smartolt/payment-promise";
 import { enqueueOnuAction } from "@/lib/smartolt/tasks";
 import { requireCrmSession } from "../../_lib/crm-session";
 
@@ -39,6 +40,7 @@ export const GET = async (request: NextRequest) => {
   try {
     const allowed = await clientInOrganization(session.supabase, clientId, session.organizationId);
     if (!allowed) return NextResponse.json({ error: "Cliente no encontrado" }, { status: 404 });
+    await refreshPromisesOnRead(session.supabase, session.organizationId, clientId);
     const onus = await listClientOnus(session.supabase, session.organizationId, clientId);
     return NextResponse.json({ onus });
   } catch (error) {

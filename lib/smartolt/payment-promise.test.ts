@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  canDisablePaymentPromise,
   coverageFromPayment,
   evaluateMonthlyCoverage,
-  promiseExpiryDecision,
+  expiredPromiseBannerText,
+  isPaymentCompleteForPromise,
   promiseFailureNotice,
-  remainingPromiseDebtUsd,
+  shouldMarkPromiseExpired,
   shouldStartPaymentPromise,
 } from "./coverage";
 import {
@@ -15,6 +17,16 @@ import {
   statusFromSmartOltMessage,
   taskStatusFromItems,
 } from "./parse";
+
+const completePayment = {
+  status: "EN_PROCESO",
+  client_id: 12,
+  amount: 30,
+  cedula: "12345678",
+  bank: "Bancamiga",
+  transaction_code: "998877",
+  client_name: "Ana Pérez",
+};
 
 describe("evaluateMonthlyCoverage", () => {
   it("cubre la mensualidad en dólares", () => {
@@ -80,90 +92,93 @@ describe("evaluateMonthlyCoverage", () => {
 });
 
 describe("shouldStartPaymentPromise", () => {
-  it("arranca al registrar el pago en la tabla, no al conciliar", () => {
+  it("pago completo en CRM crea promesa", () => {
+    expect(shouldStartPaymentPromise(completePayment)).toBe(true);
+    expect(isPaymentCompleteForPromise(completePayment)).toBe(true);
+  });
+
+  it("ERROR completo también puede crear la promesa", () => {
+    expect(shouldStartPaymentPromise({ ...completePayment, status: "ERROR" })).toBe(true);
+  });
+
+  it("RECIBIDO incompleto no crea promesa", () => {
     expect(
-      shouldStartPaymentPromise({ status: "EN_PROCESO", client_id: 12, amount: 30 }),
+      shouldStartPaymentPromise({
+        status: "RECIBIDO",
+        amount: 30,
+        cedula: "12345678",
+      }),
+    ).toBe(false);
+    expect(
+      shouldStartPaymentPromise({
+        ...completePayment,
+        status: "RECIBIDO",
+      }),
+    ).toBe(false);
+  });
+
+  it("pago Wispro no crea promesa SmartOLT", () => {
+    expect(
+      shouldStartPaymentPromise({
+        ...completePayment,
+        wispro_client_id: "w-99",
+      }),
+    ).toBe(false);
+  });
+
+  it("un pago SAE con wispro_id residual sí puede crear promesa", () => {
+    expect(
+      shouldStartPaymentPromise({
+        ...completePayment,
+        wispro_client_id: "w-99",
+        receipt_metadata: { sae_abonado_id: "A-1" },
+      }),
     ).toBe(true);
-    expect(
-      shouldStartPaymentPromise({ status: "APROBADO", client_id: 12, amount: 30 }),
-    ).toBe(true);
-    expect(
-      shouldStartPaymentPromise({ status: "RECIBIDO", client_id: 12, amount: 30 }),
-    ).toBe(false);
-    expect(
-      shouldStartPaymentPromise({ status: "EN_PROCESO", client_id: null, amount: 30 }),
-    ).toBe(false);
-    expect(
-      shouldStartPaymentPromise({ status: "EN_PROCESO", client_id: 12, amount: null }),
-    ).toBe(false);
-    expect(
-      shouldStartPaymentPromise({ status: "RECHAZADO", client_id: 12, amount: 30 }),
-    ).toBe(false);
+  });
+
+  it("la conciliación o aprobación no crea promesa", () => {
+    expect(shouldStartPaymentPromise({ ...completePayment, status: "APROBADO" })).toBe(false);
+    expect(shouldStartPaymentPromise({ ...completePayment, status: "RECHAZADO" })).toBe(false);
+  });
+
+  it("no arranca si falta cédula, banco, referencia o nombre", () => {
+    expect(shouldStartPaymentPromise({ ...completePayment, cedula: null })).toBe(false);
+    expect(shouldStartPaymentPromise({ ...completePayment, bank: "" })).toBe(false);
+    expect(shouldStartPaymentPromise({ ...completePayment, transaction_code: null })).toBe(false);
+    expect(shouldStartPaymentPromise({ ...completePayment, client_name: "  " })).toBe(false);
   });
 });
 
-describe("promiseExpiryDecision", () => {
-  const confirmed = {
-    confirmed: true,
-    clear: false,
-    paymentInReview: false,
-  };
+describe("vencimiento de la promesa", () => {
+  const now = Date.parse("2026-12-21T18:00:00.000Z");
 
-  it("mantiene el servicio con deuda cancelada o resto de hasta 0.80", () => {
-    expect(promiseExpiryDecision({ ...confirmed, debt: 0, clear: true })).toBe("keep_enabled");
-    expect(promiseExpiryDecision({ ...confirmed, debt: 0.8 })).toBe("keep_enabled");
-    expect(promiseExpiryDecision({ ...confirmed, debt: 0.804 })).toBe("keep_enabled");
-    expect(remainingPromiseDebtUsd({ ...confirmed, debt: 0.8 })).toBe(0.8);
+  it("marca expired sin decidir un corte automático", () => {
+    expect(shouldMarkPromiseExpired("active", "2026-12-21T17:00:00.000Z", now)).toBe(true);
+    expect(shouldMarkPromiseExpired("pending_enable", "2026-12-21T17:00:00.000Z", now)).toBe(true);
+    expect(shouldMarkPromiseExpired("failed", "2026-12-21T17:00:00.000Z", now)).toBe(true);
+    expect(shouldMarkPromiseExpired("active", "2026-12-21T19:00:00.000Z", now)).toBe(false);
+    expect(shouldMarkPromiseExpired("expired", "2026-12-21T17:00:00.000Z", now)).toBe(false);
+    expect(canDisablePaymentPromise("expired")).toBe(true);
+  });
+});
+
+describe("aviso de promesas vencidas", () => {
+  it("con promesas vencidas, la tabla de pagos muestra el aviso", () => {
+    expect(expiredPromiseBannerText(1)).toBe(
+      "Hay 1 promesa de pago vencida. Revísala para confirmar si el cliente pagó o si hay que cortar el servicio.",
+    );
+    expect(expiredPromiseBannerText(3)).toBe(
+      "Hay 3 promesas de pago vencidas. Revísalas para confirmar si los clientes pagaron o si hay que cortar el servicio.",
+    );
   });
 
-  it("inhabilita cuando el saldo restante supera 0.80", () => {
-    expect(promiseExpiryDecision({ ...confirmed, debt: 0.81 })).toBe("disable");
-    expect(promiseExpiryDecision({ ...confirmed, debt: 25 })).toBe("disable");
+  it("sin promesas vencidas, el aviso no aparece", () => {
+    expect(expiredPromiseBannerText(0)).toBeNull();
   });
 
-  it("usa la deuda del snapshot aunque el saldo venga en cero", () => {
-    expect(promiseExpiryDecision({ ...confirmed, debt: 25 })).toBe("disable");
-  });
-
-  it("reintenta si SAE no confirmó el saldo", () => {
-    expect(
-      promiseExpiryDecision({
-        confirmed: false,
-        debt: null,
-        clear: false,
-      }),
-    ).toBe("retry");
-    expect(remainingPromiseDebtUsd({ confirmed: false, debt: 0, clear: true })).toBeNull();
-  });
-
-  it("reintenta si hay un pago en revisión y la deuda aún supera el umbral", () => {
-    expect(
-      promiseExpiryDecision({
-        ...confirmed,
-        debt: 25,
-        paymentInReview: true,
-      }),
-    ).toBe("retry");
-  });
-
-  it("mantiene el servicio si el pago está en revisión pero el resto ya es tolerable", () => {
-    expect(
-      promiseExpiryDecision({
-        ...confirmed,
-        debt: 0.5,
-        paymentInReview: true,
-      }),
-    ).toBe("keep_enabled");
-  });
-
-  it("trata clear sin cifra de deuda como saldo cero", () => {
-    expect(
-      promiseExpiryDecision({
-        confirmed: true,
-        debt: null,
-        clear: true,
-      }),
-    ).toBe("keep_enabled");
+  it("al cerrar la última vencida, el aviso desaparece", () => {
+    expect(expiredPromiseBannerText(1)).not.toBeNull();
+    expect(expiredPromiseBannerText(0)).toBeNull();
   });
 });
 

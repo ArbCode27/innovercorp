@@ -96,13 +96,13 @@ describe("formatTechnicianList", () => {
     ]);
     expect(text).toContain("Tienes 2 tickets pendientes:");
     expect(text).toContain("1. Ana Pérez");
-    expect(text).toContain("   ONT");
+    expect(text).toContain("   #1 · ONT");
     expect(text).toContain("   Ubicación: Calle 12, Mume");
     expect(text).toContain("2. Pedro Guzmán");
     expect(text).toContain("   VERIFICACION DE INTERMITENCIA");
     expect(text).toContain("   Ubicación: Sin ubicación");
     expect(text).toContain("ficha completa");
-    expect(text).not.toContain("#1");
+    expect(text).toContain("#1");
     expect(text).not.toContain("s/n");
     expect(text).not.toContain("0412");
     expect(text).not.toContain("fachada.jpg");

@@ -127,9 +127,19 @@ export type CrmWisproCaso = {
 
 export type ResultadoCaso = {
   ticket:
-    | { ok: true; id: string; publicId: number | null }
+    | {
+        ok: true;
+        id: string;
+        publicId: number | null;
+        subject?: string;
+        assignedTo?: string | null;
+      }
     | { ok: false; error: string };
   orden: { ok: true; id: string } | { ok: false; error: string } | { ok: null };
   tecnico: { ok: true } | { ok: false; error: string } | { ok: null };
-  crm?: { ok: true; id: string } | { ok: false; error: string } | { ok: null };
+  crm?:
+    | { ok: true; id: string; publicId?: number | null }
+    | { ok: false; error: string }
+    | { ok: null };
+  ficha?: CrmWisproCaso;
 };

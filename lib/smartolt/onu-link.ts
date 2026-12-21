@@ -628,7 +628,7 @@ const matchBatch = async (
       return;
     }
 
-    const detail = "message" in decision ? decision.message : null;
+    const detail = "message" in decision ? decision.message ?? null : null;
     updates.push({
       clientId: client.clientId,
       status: decision.status,

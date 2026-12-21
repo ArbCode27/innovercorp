@@ -35,6 +35,8 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   canDisablePaymentPromise,
+  EXPIRED_PROMISE_LABEL,
+  EXPIRED_PROMISE_MESSAGE,
   formatPromiseRemaining,
   PROMISE_REASON_LABELS,
   promiseRemainingIsUrgent,
@@ -69,7 +71,7 @@ const STATUS_LABELS: Record<string, string> = {
   pending_enable: "Encolada",
   active: "Activa",
   partial: "Parcial",
-  expired: "Vencida",
+  expired: EXPIRED_PROMISE_LABEL,
   kept_enabled: "Habilitada",
   failed: "Fallida",
   cancelled: "Cancelada",
@@ -82,13 +84,13 @@ const STATUS_BADGE: Record<
   pending_enable: "info",
   active: "success",
   partial: "warning",
-  expired: "outline",
+  expired: "warning",
   kept_enabled: "success",
   failed: "destructive",
   cancelled: "secondary",
 };
 
-const OPEN_REMAINING = ["active", "partial", "pending_enable"];
+const OPEN_REMAINING = ["active", "partial", "pending_enable", "failed"];
 
 const moneyFormat = new Intl.NumberFormat("es-VE", {
   minimumFractionDigits: 2,
@@ -115,13 +117,21 @@ const readAgentId = () => {
 
 const clientLabel = (row: PromiseRow) => row.client_name || row.cedula || "este cliente";
 
-export const PaymentPromisesPanel = () => {
+interface PaymentPromisesPanelProps {
+  initialStatusFilter?: string;
+  onPromisesChanged?: () => void;
+}
+
+export const PaymentPromisesPanel = ({
+  initialStatusFilter = "all",
+  onPromisesChanged,
+}: PaymentPromisesPanelProps) => {
   const [rows, setRows] = useState<PromiseRow[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [searchTerm, setSearchTerm] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState(initialStatusFilter);
   const [page, setPage] = useState(1);
   const [actingId, setActingId] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
@@ -151,6 +161,10 @@ export const PaymentPromisesPanel = () => {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    setStatusFilter(initialStatusFilter);
+  }, [initialStatusFilter]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 60_000);
@@ -211,6 +225,7 @@ export const PaymentPromisesPanel = () => {
       }
       setConfirmAction(null);
       await load("refresh");
+      onPromisesChanged?.();
     } catch (error) {
       const fallback =
         action === "disable"
@@ -347,9 +362,12 @@ export const PaymentPromisesPanel = () => {
               pageRows.map((row) => {
                 const remaining = formatPromiseRemaining(row.expires_at, now);
                 const urgent = promiseRemainingIsUrgent(row.expires_at, now);
-                const reason = row.skip_reason
-                  ? PROMISE_REASON_LABELS[row.skip_reason] || row.skip_reason
-                  : null;
+                const expired = row.status === "expired";
+                const reason = expired
+                  ? EXPIRED_PROMISE_MESSAGE
+                  : row.skip_reason
+                    ? PROMISE_REASON_LABELS[row.skip_reason] || row.skip_reason
+                    : null;
                 const canDisable = canDisablePaymentPromise(row.status);
                 const busy = actingId === row.id;
                 const onuLabel = row.onu_external_ids.length
@@ -357,7 +375,10 @@ export const PaymentPromisesPanel = () => {
                   : "";
 
                 return (
-                  <TableRow key={row.id} data-state={busy ? "selected" : undefined}>
+                  <TableRow
+                    key={row.id}
+                    data-state={busy ? "selected" : undefined}
+                    className={expired ? "bg-amber-50 hover:bg-amber-100/80 dark:bg-amber-950/30 dark:hover:bg-amber-950/50" : undefined}>
                     <TableCell className="pl-4 font-medium">
                       <span className="block max-w-[220px] truncate">
                         {row.client_name || "Sin nombre"}
@@ -385,7 +406,9 @@ export const PaymentPromisesPanel = () => {
                     </TableCell>
                     <TableCell className="font-mono text-xs">{row.transaction_code || "—"}</TableCell>
                     <TableCell>
-                      {OPEN_REMAINING.includes(row.status) ? (
+                      {expired ? (
+                        <span className="font-medium text-amber-700 dark:text-amber-300">Vencida</span>
+                      ) : OPEN_REMAINING.includes(row.status) ? (
                         <span
                           className={
                             urgent

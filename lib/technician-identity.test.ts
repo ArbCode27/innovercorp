@@ -152,7 +152,7 @@ describe("technician inbound helpers", () => {
     expect(
       formatTechnicianWelcome("José Pérez"),
     ).toBe(
-      "Hola José. Te identifiqué como técnico. ¿Quieres que te envíe tu listado de tickets pendientes?",
+      "Hola José. Te identifiqué como técnico. ¿Quieres que te envíe tu listado de tickets e instalaciones pendientes?",
     );
     expect(looksLikeTechnicianOfferAccept("sí")).toBe(true);
     expect(looksLikeTechnicianOfferAccept("dale")).toBe(true);
@@ -713,7 +713,7 @@ describe("technician inbound helpers", () => {
         ).toBe(true);
         expect(
           looksLikeTechnicianFinalizePrompt(
-            "Hola José Pérez. Te identifiqué como técnico. ¿Quieres que te envíe tu listado de tickets pendientes?",
+            "Hola José Pérez. Te identifiqué como técnico. ¿Quieres que te envíe tu listado de tickets e instalaciones pendientes?",
           ),
         ).toBe(false);
         expect(

@@ -75,6 +75,12 @@ const resolveEmployee = async (employeeId?: string | null) => {
           null,
         public_id: null,
         enabled: tech.active !== false,
+        blocked: false,
+        blockedAt: null,
+        gender: null,
+        status: null,
+        created_at: null,
+        updated_at: null,
       };
     }
   } catch (error) {
@@ -311,6 +317,7 @@ export async function POST(request: NextRequest) {
         ok: true,
         id: ficha.wisproOrderId || orderId,
       },
+      tecnico: ficha.employeeId ? { ok: true } : { ok: null },
       crm: {
         ok: true,
         id: ficha.id,

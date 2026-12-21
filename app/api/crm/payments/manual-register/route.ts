@@ -8,7 +8,10 @@ import { buildPaymentSuccessMessage } from "@/app/crm/_lib/payment-success-messa
 import { applyPaymentApprovedLabels } from "@/app/api/crm/_lib/conversation-labels";
 import type { CrmPayment } from "@/app/api/crm/_lib/crm-payments";
 import { maybePrepareSaePayment } from "@/lib/sae/auto-register";
-import { grantPromiseForRegisteredPayment } from "@/lib/smartolt/payment-promise";
+import {
+  grantPromiseForRegisteredPayment,
+  settlePromiseForPaymentSafe,
+} from "@/lib/smartolt/payment-promise";
 
 const GRAPH_API_VERSION = "v19.0";
 
@@ -393,11 +396,12 @@ export async function POST(req: NextRequest) {
       }
 
       try {
-        await grantPromiseForRegisteredPayment(
-          supabase,
-          savedPaymentRecord as CrmPayment,
-          agentId,
-        );
+        const savedPayment = savedPaymentRecord as CrmPayment;
+        if (savedPayment.status === "APROBADO") {
+          await settlePromiseForPaymentSafe(supabase, savedPayment, agentId);
+        } else {
+          await grantPromiseForRegisteredPayment(supabase, savedPayment, agentId);
+        }
       } catch (promiseError) {
         console.error(
           "[MANUAL_REGISTER] promise_grant_failed",

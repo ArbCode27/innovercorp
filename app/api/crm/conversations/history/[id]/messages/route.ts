@@ -13,10 +13,10 @@ const parsePositiveInt = (value: string, fallback: number) => {
 
 export async function GET(
   request: NextRequest,
-  context: { params: { id: string } | Promise<{ id: string }> },
+  context: { params: Promise<{ id: string }> },
 ) {
   try {
-    const { id: rawId } = await Promise.resolve(context.params);
+    const { id: rawId } = await context.params;
     const historyId = Number.parseInt(rawId, 10);
     if (!Number.isFinite(historyId) || historyId < 1) {
       return NextResponse.json({ error: "Historial inválido" }, { status: 400 });

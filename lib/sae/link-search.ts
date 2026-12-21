@@ -41,11 +41,13 @@ const readLocalHints = async (
   const load = async (select: string) =>
     supabase.from("clients").select(select).or(filters.join(",")).limit(10);
 
-  let result = await load(
+  const primary = await load(
     "cedula, nro_contrato, sae_abonado_id, organization_id",
   );
-  if (result.error && isMissingNroContratoColumn(result.error.message)) {
-    result = await supabase
+  let rows = (primary.data || []) as unknown as LocalClientHint[];
+  let errorMessage = primary.error?.message || null;
+  if (errorMessage && isMissingNroContratoColumn(errorMessage)) {
+    const fallback = await supabase
       .from("clients")
       .select("cedula, sae_abonado_id, organization_id")
       .or(
@@ -57,12 +59,17 @@ const readLocalHints = async (
           .join(","),
       )
       .limit(10);
+    rows = ((fallback.data || []) as Array<Partial<LocalClientHint>>).map((row) => ({
+      cedula: row.cedula ?? null,
+      nro_contrato: null,
+      sae_abonado_id: row.sae_abonado_id ?? null,
+      organization_id: row.organization_id ?? null,
+    }));
+    errorMessage = fallback.error?.message || null;
   }
-  if (result.error) throw new Error(result.error.message);
+  if (errorMessage) throw new Error(errorMessage);
 
-  return ((result.data || []) as LocalClientHint[]).filter((row) =>
-    eligible(row, organizationId),
-  );
+  return rows.filter((row) => eligible(row, organizationId));
 };
 
 const searchFromLocalHints = async (

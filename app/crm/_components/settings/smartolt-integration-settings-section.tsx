@@ -301,8 +301,8 @@ export const SmartOltIntegrationSettingsSection = ({
         <div className="min-w-0 flex-1">
           <h3 className={`text-base font-semibold ${CRM_SURFACES.textPrimary}`}>SmartOLT</h3>
           <p className={`mt-1 text-sm ${CRM_SURFACES.textMuted}`}>
-            Habilita la ONU 48 horas cuando un pago se concilia y cubre la mensualidad.
-            La API key se guarda cifrada.
+            Habilita la ONU 48 horas cuando un pago completo queda registrado y cubre la mensualidad.
+            Al vencer, el corte es manual. La API key se guarda cifrada.
           </p>
         </div>
       </div>

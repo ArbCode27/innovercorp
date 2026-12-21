@@ -7,6 +7,7 @@ import {
 } from "@/lib/sae/contract";
 import { presentSaePayment, reconcilePaymentInSae } from "@/lib/sae/payments-flow";
 import { loadOrganization, loadSaeCredentials } from "@/lib/sae/store";
+import { settlePromiseForPaymentSafe } from "@/lib/smartolt/payment-promise";
 import { requireCrmSession } from "../../../_lib/crm-session";
 
 export const dynamic = "force-dynamic";
@@ -121,6 +122,12 @@ export const POST = async (
       { status },
     );
   }
+
+  await settlePromiseForPaymentSafe(
+    session.supabase,
+    result.payment,
+    session.agent.id,
+  );
 
   return NextResponse.json({
     ok: true,

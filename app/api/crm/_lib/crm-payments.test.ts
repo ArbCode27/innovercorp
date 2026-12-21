@@ -213,6 +213,7 @@ describe("crm-payments status transitions approved_at column", () => {
     source: "advisor",
     external_payment_id: null,
     external_api_status: null,
+    external_response: null,
     error_message: null,
     receipt_media_url: null,
     receipt_metadata: {},

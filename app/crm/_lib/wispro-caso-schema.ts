@@ -124,6 +124,7 @@ export const editCasoSchema = z.object({
 });
 
 export type EditCasoInput = z.infer<typeof editCasoSchema>;
+export type EditCasoFormInput = z.input<typeof editCasoSchema>;
 
 export const retryCasoSchema = z.object({
   ticketId: z.string().trim().min(1, "Ticket inválido"),

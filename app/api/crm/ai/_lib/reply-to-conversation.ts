@@ -314,6 +314,7 @@ export const replyToConversationWithAi = async (
       logAiNoReply("skipped", { ...baseContext, ...result });
       return result;
     }
+    const activeConversation = conversation;
 
     if (conversation.status === "resuelto") {
       const result = {
@@ -384,17 +385,22 @@ export const replyToConversationWithAi = async (
       const { data: history, error: historyError } = await supabase
         .from("messages")
         .select(HISTORY_SELECT)
-        .eq("conversation_id", conversation.id)
+        .eq("conversation_id", activeConversation.id)
         .order("created_at", { ascending: false })
         .limit(HISTORY_LIMIT);
 
       if (historyError) throw historyError;
 
-      chronological = ([...(history || [])] as AgentHistoryMessage[]).reverse();
-      latestInbound = getLatestInboundMessage(chronological);
+      const nextHistory = ([...(history || [])] as AgentHistoryMessage[]).reverse();
+      return {
+        chronological: nextHistory,
+        latestInbound: getLatestInboundMessage(nextHistory),
+      };
     };
 
-    await loadHistory();
+    const firstHistory = await loadHistory();
+    chronological = firstHistory.chronological;
+    latestInbound = firstHistory.latestInbound;
 
     const hasInboundSignal = Boolean(
       latestInbound &&
@@ -429,7 +435,9 @@ export const replyToConversationWithAi = async (
         triggerMediaType: triggerMessage?.media_type ?? null,
       });
       await sleepMs(debounceMs);
-      await loadHistory();
+      const waitedHistory = await loadHistory();
+      chronological = waitedHistory.chronological;
+      latestInbound = waitedHistory.latestInbound;
 
       const latestAfterWait = getLatestInboundMessage(chronological);
       if (
@@ -487,7 +495,7 @@ export const replyToConversationWithAi = async (
 
     const isTurnStale = async () => {
       if (forceRun || !effectiveTriggerId) return false;
-      const latestId = await findLatestInboundId(supabase, conversation.id);
+      const latestId = await findLatestInboundId(supabase, activeConversation.id);
       return Boolean(latestId && latestId !== effectiveTriggerId);
     };
 

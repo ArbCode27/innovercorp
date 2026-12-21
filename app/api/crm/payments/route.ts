@@ -19,7 +19,13 @@ import {
 import { buildPaymentSuccessMessage } from "@/app/crm/_lib/payment-success-message";
 import { SAE_STAGES } from "@/lib/sae/contract";
 import { maybePrepareSaePayment } from "@/lib/sae/auto-register";
-import { grantPromiseForRegisteredPayment } from "@/lib/smartolt/payment-promise";
+import {
+  countExpiredPaymentPromises,
+  discardPromiseForRejectedPaymentSafe,
+  grantPromiseForRegisteredPayment,
+  resolvePaymentsOrganizationId,
+  settlePromiseForPaymentSafe,
+} from "@/lib/smartolt/payment-promise";
 
 type PaymentWithLatestInvoice = Awaited<
   ReturnType<typeof listCrmPayments>
@@ -389,6 +395,7 @@ const listQuerySchema = z.object({
   q: optionalText,
   limit: z.coerce.number().int().min(1).max(2000).optional(),
   offset: z.coerce.number().int().min(0).optional(),
+  agent_id: z.coerce.number().int().positive().optional(),
 });
 
 const patchSchema = z.object({
@@ -450,6 +457,21 @@ export async function GET(req: NextRequest) {
       saeStage: listFilters.sae_stage ?? null,
     });
     const payments = await enrichPaymentsWithLatestInvoiceDate(result.payments);
+    let expiredPromiseCount = 0;
+    try {
+      const organizationId = await resolvePaymentsOrganizationId(
+        supabase,
+        listFilters.agent_id ?? null,
+      );
+      if (organizationId) {
+        expiredPromiseCount = await countExpiredPaymentPromises(supabase, organizationId);
+      }
+    } catch (promiseError) {
+      console.error(
+        "[CRM_PAYMENTS] expired_promise_count_failed",
+        promiseError instanceof Error ? promiseError.message : promiseError,
+      );
+    }
     const durationMs = Date.now() - startedAt;
 
     console.log("[CRM_PAYMENTS] list_ok", {
@@ -471,6 +493,7 @@ export async function GET(req: NextRequest) {
       ok: true,
       ...result,
       payments,
+      expiredPromiseCount,
     });
   } catch (error) {
     if (error instanceof Error && error.message.startsWith("Missing environment")) {
@@ -624,6 +647,7 @@ export async function PATCH(req: NextRequest) {
 
     if (parsed.data.action === "reject") {
       const payment = await rejectCrmPayment(supabase, currentPayment.id);
+      await discardPromiseForRejectedPaymentSafe(supabase, currentPayment.id);
       const ownership = await applyPaymentReviewOwnership(supabase, {
         paymentId: currentPayment.id,
         conversationId: payment?.conversation_id ?? currentPayment.conversation_id,
@@ -670,6 +694,11 @@ export async function PATCH(req: NextRequest) {
         manualApproval: true,
         manualNote: parsed.data.manual_note,
       });
+      await settlePromiseForPaymentSafe(
+        supabase,
+        payment || currentPayment,
+        parsed.data.agent_id,
+      );
 
       const ownership = await applyPaymentReviewOwnership(supabase, {
         paymentId: currentPayment.id,

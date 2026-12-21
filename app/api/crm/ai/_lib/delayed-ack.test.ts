@@ -69,7 +69,7 @@ describe("ACK_DELAY_MS and startDelayedAck", () => {
       triggerMessageId: 2,
       customerPhone: "584120000000",
       intent: "general",
-      runHandle: { runId: "test-run-1" },
+      runHandle: { id: "test-run-1", startedAt: Date.now() },
     });
 
     // Advance 59 seconds: should not have sent yet
@@ -89,9 +89,10 @@ describe("ACK_DELAY_MS and startDelayedAck", () => {
         triggerMessageId: 2,
       }),
     );
-    expect(markAiRunAckSent).toHaveBeenCalledWith(supabase, {
-      runId: "test-run-1",
-    });
+    expect(markAiRunAckSent).toHaveBeenCalledWith(
+      supabase,
+      expect.objectContaining({ id: "test-run-1" }),
+    );
     expect(result.sent).toBe(true);
   });
 });

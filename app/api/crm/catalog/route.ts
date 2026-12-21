@@ -87,6 +87,12 @@ const catalogEmployees = async (input: {
         null,
       public_id: null,
       enabled: row.active !== false,
+      blocked: false,
+      blockedAt: null,
+      gender: null,
+      status: null,
+      created_at: null,
+      updated_at: null,
     }));
 
     return { employees, allCount: employees.length };

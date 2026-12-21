@@ -37,9 +37,9 @@ import {
   paymentApprovalNoticeMessage,
   postApprovePayment,
   postSaeReconcile,
-  reconcilePromiseDescription,
   SaeReconcileClientError,
 } from "../../_lib/reconcile-payment";
+import { expiredPromiseBannerText } from "@/lib/smartolt/coverage";
 import { PaymentPromisesPanel } from "./payment-promises-panel";
 import { BankStatementReconcileDialog } from "./bank-statement-reconcile-dialog";
 import {
@@ -112,6 +112,8 @@ export const PaymentsView = ({
     return map;
   }, [clients]);
   const [section, setSection] = useState<"pagos" | "promesas">("pagos");
+  const [promiseStatusFilter, setPromiseStatusFilter] = useState("all");
+  const [expiredPromiseCount, setExpiredPromiseCount] = useState(0);
   const [searchTerm, setSearchTerm] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [dateRange, setDateRange] = useState<PaymentsDateRange>(DEFAULT_DATE_RANGE);
@@ -152,6 +154,7 @@ export const PaymentsView = ({
       [statusKey]: (current[statusKey] || 0) + 1,
     }));
     void loadPayments("refresh");
+    void refreshExpiredPromiseCount();
   };
 
   const handleSaePaymentUpdated = (updatedPayment: CrmPayment) => {
@@ -204,6 +207,7 @@ export const PaymentsView = ({
         if (bank !== "all") params.set("bank", bank);
         params.set("limit", String(PAGE_SIZE));
         params.set("offset", String((Math.max(page, 1) - 1) * PAGE_SIZE));
+        if (currentAgent?.id) params.set("agent_id", String(currentAgent.id));
 
         const response = await fetch(`/api/crm/payments?${params.toString()}`);
         const payload = (await response.json()) as {
@@ -214,6 +218,7 @@ export const PaymentsView = ({
           counts?: CrmPaymentStatusCounts;
           banks?: string[];
           bankStats?: CrmPaymentBankStat[];
+          expiredPromiseCount?: number;
         };
 
         if (!response.ok || !payload.ok) {
@@ -231,6 +236,7 @@ export const PaymentsView = ({
         setCounts(payload.counts || EMPTY_COUNTS);
         setBanks(payload.banks || []);
         setBankStats(payload.bankStats || []);
+        setExpiredPromiseCount(Number(payload.expiredPromiseCount) || 0);
         setError(null);
       } catch (loadError) {
         setError(
@@ -243,8 +249,28 @@ export const PaymentsView = ({
         setIsRefreshing(false);
       }
     },
-    [bank, dateRange.from, dateRange.to, dateType, debouncedSearch, page, saeStage, status],
+    [bank, currentAgent?.id, dateRange.from, dateRange.to, dateType, debouncedSearch, page, saeStage, status],
   );
+
+  const refreshExpiredPromiseCount = useCallback(async () => {
+    try {
+      const params = new URLSearchParams();
+      params.set("limit", "1");
+      params.set("offset", "0");
+      if (currentAgent?.id) params.set("agent_id", String(currentAgent.id));
+      const response = await fetch(`/api/crm/payments?${params.toString()}`);
+      const payload = (await response.json()) as { expiredPromiseCount?: number };
+      if (!response.ok) return;
+      setExpiredPromiseCount(Number(payload.expiredPromiseCount) || 0);
+    } catch {
+      // El aviso se actualizará en el próximo listado de pagos.
+    }
+  }, [currentAgent?.id]);
+
+  const handleOpenExpiredPromises = () => {
+    setPromiseStatusFilter("expired");
+    setSection("promesas");
+  };
 
   useEffect(() => {
     void loadPayments();
@@ -521,6 +547,7 @@ export const PaymentsView = ({
         if (notice) toast.warning(notice);
       }
 
+      void refreshExpiredPromiseCount();
       if (options?.quiet) return true;
 
       if (action === "approve_manual" || action === "approve") {
@@ -646,9 +673,7 @@ export const PaymentsView = ({
           }
           knownPayments.set(job.id, nextPayment);
           succeeded.add(job.id);
-          const notice = [paymentApprovalNoticeMessage(approved), reconcilePromiseDescription(reconciled)]
-            .filter(Boolean)
-            .join(". ");
+          const notice = paymentApprovalNoticeMessage(approved) || "";
           if (showProgress) {
             setProgressItems((current) =>
               current.map((item) =>
@@ -711,6 +736,7 @@ export const PaymentsView = ({
       setIsReconciling(false);
       reconcilingRef.current = false;
       setUpdatingId(null);
+      void refreshExpiredPromiseCount();
     }
   };
 
@@ -732,10 +758,8 @@ export const PaymentsView = ({
       handleSaePaymentUpdated(reconciled.payment);
       const approved = await handlePaymentAction(payment.id, "approve", { quiet: true });
       if (!approved) return;
-      const promiseText = reconcilePromiseDescription(reconciled);
       toast.success(
         `Pago de ${formatPaymentField(payment.client_name)} conciliado y aprobado`,
-        promiseText ? { description: promiseText } : undefined,
       );
       setApproveAccountPayment(null);
     } catch (reconcileError) {
@@ -840,7 +864,7 @@ export const PaymentsView = ({
           </h2>
           <p className={`text-sm ${CRM_SURFACES.textMuted}`}>
             {section === "promesas"
-              ? "Habilitación temporal de 48 horas al registrar un pago que cubre la mensualidad"
+              ? "Habilitación temporal de 48 horas al registrar un pago que cubre la mensualidad. Al vencer, el corte es manual."
               : "Bandeja de comprobantes: entran al registrarlos y se completan con la extracción"}
           </p>
           <div className="mt-3 flex gap-2" role="tablist" aria-label="Sección de pagos">
@@ -857,7 +881,10 @@ export const PaymentsView = ({
               role="tab"
               aria-selected={section === "promesas"}
               variant={section === "promesas" ? "default" : "outline"}
-              onClick={() => setSection("promesas")}>
+              onClick={() => {
+                setPromiseStatusFilter("all");
+                setSection("promesas");
+              }}>
               Promesas
             </Button>
           </div>
@@ -915,9 +942,26 @@ export const PaymentsView = ({
       </div>
 
       {section === "promesas" ? (
-        <PaymentPromisesPanel />
+        <PaymentPromisesPanel
+          initialStatusFilter={promiseStatusFilter}
+          onPromisesChanged={() => void refreshExpiredPromiseCount()}
+        />
       ) : (
       <div className="space-y-5">
+        {expiredPromiseBannerText(expiredPromiseCount) ? (
+          <div
+            className="flex flex-col gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-amber-950 sm:flex-row sm:items-center sm:justify-between dark:border-amber-500/40 dark:bg-amber-950/40 dark:text-amber-50"
+            role="status">
+            <p className="text-sm font-medium">{expiredPromiseBannerText(expiredPromiseCount)}</p>
+            <Button
+              type="button"
+              variant="outline"
+              className="border-amber-400 bg-white text-amber-950 hover:bg-amber-100 dark:border-amber-400/60 dark:bg-amber-950 dark:text-amber-50"
+              onClick={handleOpenExpiredPromises}>
+              Ver promesas
+            </Button>
+          </div>
+        ) : null}
         <PaymentsStats total={total} counts={counts} />
         <PaymentsBankCards
           bankStats={bankStats}

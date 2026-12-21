@@ -33,6 +33,7 @@ import {
   editCasoSchema,
   TICKET_PRIORITIES,
   ticketPriorityLabels,
+  type EditCasoFormInput,
   type EditCasoInput,
 } from "../../_lib/wispro-caso-schema";
 import { wisproCasoClient } from "../../_lib/wispro-caso-client";
@@ -57,7 +58,7 @@ export const TicketEditDialog = ({
 }: TicketEditDialogProps) => {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const form = useForm<EditCasoInput>({
+  const form = useForm<EditCasoFormInput, unknown, EditCasoInput>({
     resolver: zodResolver(editCasoSchema),
     defaultValues: {
       issueId: caso?.wisproIssueId || "",
