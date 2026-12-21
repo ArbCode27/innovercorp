@@ -8,6 +8,18 @@ import {
 export const PROMISE_DURATION_MS = 48 * 60 * 60 * 1000;
 const MONTHLY_TOLERANCE = 0.01;
 
+/** Al vencer la promesa, un resto de hasta este monto deja el servicio habilitado. */
+export const PROMISE_KEEP_ENABLED_MAX_DEBT_USD = 0.8;
+
+export type PromiseExpiryDecision = "retry" | "keep_enabled" | "disable";
+
+export type PromiseExpirySnapshot = {
+  confirmed: boolean;
+  debt: number | null;
+  clear: boolean;
+  paymentInReview?: boolean;
+};
+
 export type MonthlyCoverageReason =
   | "ok"
   | "sin_mensualidad"
@@ -156,6 +168,31 @@ export const PROMISE_REASON_LABELS: Record<string, string> = {
   onu_enable_failed: "No se pudo habilitar la ONU",
   onu_busy: "La ONU ya tiene otra operación en curso",
   forbidden: "La OLT no admite el cambio o la API key es de solo lectura",
+  saldo_residual: "Saldo residual de hasta USD 0.80",
+};
+
+export const remainingPromiseDebtUsd = (snapshot: PromiseExpirySnapshot) => {
+  if (!snapshot.confirmed) return null;
+  if (snapshot.debt != null && Number.isFinite(snapshot.debt)) {
+    return roundMoney(snapshot.debt);
+  }
+  if (snapshot.clear) return 0;
+  return null;
+};
+
+/**
+ * Cierra la promesa con el saldo SAE en vivo.
+ * Sin confirmación, o con un pago aún en revisión y deuda mayor al umbral, se reintenta.
+ */
+export const promiseExpiryDecision = (
+  snapshot: PromiseExpirySnapshot,
+): PromiseExpiryDecision => {
+  if (!snapshot.confirmed) return "retry";
+  const remaining = remainingPromiseDebtUsd(snapshot);
+  if (remaining == null) return "retry";
+  if (remaining <= PROMISE_KEEP_ENABLED_MAX_DEBT_USD) return "keep_enabled";
+  if (snapshot.paymentInReview) return "retry";
+  return "disable";
 };
 
 export const paymentPromiseNoticeText = (notice: PaymentPromiseNotice | null | undefined) => {

@@ -207,9 +207,7 @@ export const PaymentPromisesPanel = () => {
       else if (action === "disable") {
         toast.success(payload.onuDisabled ? "Servicio inhabilitado" : "Promesa cancelada");
       } else {
-        toast.success(
-          payload.onuDisabled ? "Promesa eliminada y servicio inhabilitado" : "Promesa eliminada",
-        );
+        toast.success("Promesa eliminada");
       }
       setConfirmAction(null);
       await load("refresh");
@@ -233,9 +231,6 @@ export const PaymentPromisesPanel = () => {
   };
 
   const confirmLabel = confirmAction ? clientLabel(confirmAction.row) : "";
-  const confirmCutsService = confirmAction
-    ? canDisablePaymentPromise(confirmAction.row.status)
-    : false;
 
   return (
     <div className="space-y-4">
@@ -489,9 +484,7 @@ export const PaymentPromisesPanel = () => {
             </AlertDialogTitle>
             <AlertDialogDescription>
               {confirmAction?.action === "delete"
-                ? confirmCutsService
-                  ? `Se eliminará la promesa de ${confirmLabel} y se inhabilitará la ONU. Esta acción no se puede deshacer.`
-                  : `Se eliminará la promesa de ${confirmLabel}. Esta acción no se puede deshacer.`
+                ? `Se eliminará la promesa de ${confirmLabel}. El servicio quedará como está ahora. Esta acción no se puede deshacer.`
                 : `Se cortará el servicio de ${confirmLabel} y la promesa quedará cancelada.`}
             </AlertDialogDescription>
           </AlertDialogHeader>

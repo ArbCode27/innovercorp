@@ -7,6 +7,8 @@ import { loadSaeCredentials } from "@/lib/sae/store";
 import {
   canDisablePaymentPromise,
   coverageFromPayment,
+  promiseExpiryDecision,
+  remainingPromiseDebtUsd,
   PROMISE_DURATION_MS,
   PROMISE_REASON_LABELS,
   shouldStartPaymentPromise,
@@ -453,14 +455,19 @@ export const sweepPaymentPromises = async (
   for (const row of (due || []) as PromiseRow[]) {
     try {
       const snapshot = await refreshClientBillingFromSae(supabase, row.client_id);
-      if (snapshot.clear) {
+      const decision = promiseExpiryDecision(snapshot);
+      if (decision === "retry") continue;
+      if (decision === "keep_enabled") {
+        const remaining = remainingPromiseDebtUsd(snapshot) ?? 0;
         await supabase
           .from("payment_promises")
-          .update({ status: "kept_enabled", skip_reason: null })
+          .update({
+            status: "kept_enabled",
+            skip_reason: remaining > 0 ? "saldo_residual" : null,
+          })
           .eq("id", row.id);
         continue;
       }
-      if (!snapshot.confirmed) continue;
 
       const stored = (row.onu_external_ids || []).filter(Boolean);
       const onuIds = stored.length
@@ -613,15 +620,6 @@ export const deletePaymentPromise = async (
   input: { organizationId: string; promiseId: string; requestedBy: number | null },
 ) => {
   const row = await loadOrganizationPromise(supabase, input.organizationId, input.promiseId);
-  let onuDisabled = false;
-  if (canDisablePaymentPromise(row.status)) {
-    const cut = await disablePromiseOnus(supabase, {
-      organizationId: input.organizationId,
-      row,
-      requestedBy: input.requestedBy,
-    });
-    onuDisabled = cut.onuDisabled;
-  }
 
   const { error } = await supabase
     .from("payment_promises")
@@ -630,7 +628,32 @@ export const deletePaymentPromise = async (
     .eq("organization_id", input.organizationId);
   if (error) throw new Error(error.message || "No se pudo eliminar la promesa");
 
-  return { id: row.id, onuDisabled };
+  return { id: row.id, onuDisabled: false };
+};
+
+const OPEN_SWEEP_STATUSES = ["pending_enable", "active", "partial"] as const;
+
+/** Recorre las organizaciones con promesas abiertas. Lo usa el job periódico. */
+export const sweepAllPaymentPromises = async (supabase: SupabaseClient) => {
+  const { data, error } = await supabase
+    .from("payment_promises")
+    .select("organization_id")
+    .in("status", [...OPEN_SWEEP_STATUSES]);
+  if (error) throw new Error(error.message);
+
+  const organizationIds = [
+    ...new Set(
+      (data || [])
+        .map((row) => String(row.organization_id || "").trim())
+        .filter(Boolean),
+    ),
+  ];
+
+  for (const organizationId of organizationIds) {
+    await sweepPaymentPromises(supabase, organizationId);
+  }
+
+  return { organizations: organizationIds.length };
 };
 
 export const listPaymentPromises = async (

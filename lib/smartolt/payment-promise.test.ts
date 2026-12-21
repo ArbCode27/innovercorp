@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   coverageFromPayment,
   evaluateMonthlyCoverage,
+  promiseExpiryDecision,
   promiseFailureNotice,
+  remainingPromiseDebtUsd,
   shouldStartPaymentPromise,
 } from "./coverage";
 import {
@@ -97,6 +99,71 @@ describe("shouldStartPaymentPromise", () => {
     expect(
       shouldStartPaymentPromise({ status: "RECHAZADO", client_id: 12, amount: 30 }),
     ).toBe(false);
+  });
+});
+
+describe("promiseExpiryDecision", () => {
+  const confirmed = {
+    confirmed: true,
+    clear: false,
+    paymentInReview: false,
+  };
+
+  it("mantiene el servicio con deuda cancelada o resto de hasta 0.80", () => {
+    expect(promiseExpiryDecision({ ...confirmed, debt: 0, clear: true })).toBe("keep_enabled");
+    expect(promiseExpiryDecision({ ...confirmed, debt: 0.8 })).toBe("keep_enabled");
+    expect(promiseExpiryDecision({ ...confirmed, debt: 0.804 })).toBe("keep_enabled");
+    expect(remainingPromiseDebtUsd({ ...confirmed, debt: 0.8 })).toBe(0.8);
+  });
+
+  it("inhabilita cuando el saldo restante supera 0.80", () => {
+    expect(promiseExpiryDecision({ ...confirmed, debt: 0.81 })).toBe("disable");
+    expect(promiseExpiryDecision({ ...confirmed, debt: 25 })).toBe("disable");
+  });
+
+  it("usa la deuda del snapshot aunque el saldo venga en cero", () => {
+    expect(promiseExpiryDecision({ ...confirmed, debt: 25 })).toBe("disable");
+  });
+
+  it("reintenta si SAE no confirmó el saldo", () => {
+    expect(
+      promiseExpiryDecision({
+        confirmed: false,
+        debt: null,
+        clear: false,
+      }),
+    ).toBe("retry");
+    expect(remainingPromiseDebtUsd({ confirmed: false, debt: 0, clear: true })).toBeNull();
+  });
+
+  it("reintenta si hay un pago en revisión y la deuda aún supera el umbral", () => {
+    expect(
+      promiseExpiryDecision({
+        ...confirmed,
+        debt: 25,
+        paymentInReview: true,
+      }),
+    ).toBe("retry");
+  });
+
+  it("mantiene el servicio si el pago está en revisión pero el resto ya es tolerable", () => {
+    expect(
+      promiseExpiryDecision({
+        ...confirmed,
+        debt: 0.5,
+        paymentInReview: true,
+      }),
+    ).toBe("keep_enabled");
+  });
+
+  it("trata clear sin cifra de deuda como saldo cero", () => {
+    expect(
+      promiseExpiryDecision({
+        confirmed: true,
+        debt: null,
+        clear: true,
+      }),
+    ).toBe("keep_enabled");
   });
 });
 
