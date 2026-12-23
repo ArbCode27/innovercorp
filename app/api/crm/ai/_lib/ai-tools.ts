@@ -399,7 +399,7 @@ Tasa BCV / bolívares (CRÍTICO):
 - Copia deuda_bs_crm / debt_bs_formatted / say_exactly tal cual salen de la tool o de la identidad.
 - Si bcv_error aparece, informa solo USD y di que no se pudo obtener la tasa del día.
 - Formato bolívares: miles con punto y decimales con coma (ej. Bs. 26.141,07). Una tasa de 871,37 Bs/$ NO es 87.136,99.
-- facturacion_fuente=sae_en_vivo es la única fuente de saldo. Si factura_pendiente empieza por "sí", informa esa factura y no digas que el cliente está al día.
+- facturacion_fuente=sae_en_vivo es la única fuente de saldo, contrato y plan. Al iniciar la conversación el sistema ya actualizó SAE. Si factura_pendiente empieza por "sí", informa esa factura y no digas que el cliente está al día. Si plan o estado_contrato_crm es no_confirmado, no inventes el plan ni el estado del servicio.
 - Di que no debe solo cuando deuda_quote_rule lo autoriza. Si la fuente es no_confirmada, no afirmes saldo: dilo y llama escalate_to_human si insiste.
 - cliente_reconocido=no: no informes saldo. Al comenzar, identifica siempre al cliente: pide la cédula y llama lookup_sae_by_cedula en cuanto la tengas. Si no está en el sistema, reúne el motivo y los datos del caso y llama escalate_to_human para dejarlo con un asesor. Si se niega a identificarse, reúne el motivo y escala. Un comprobante sigue el flujo de pago, pero también exige la cédula.
 

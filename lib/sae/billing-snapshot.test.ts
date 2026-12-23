@@ -112,6 +112,29 @@ describe("buildBillingSnapshot", () => {
     expect(snapshot.debt).toBe(40);
     expect(snapshot.account).toBe("Con deuda");
     expect(snapshot.serviceSuspended).toBe(true);
+    expect(snapshot.contractStatus).toBe("Suspendido");
+  });
+
+  it("marca el contrato suspendido aunque no haya deuda cotizable", () => {
+    const snapshot = buildBillingSnapshot({
+      saldoActual: 0,
+      montoPendienteConciliar: 0,
+      categoryDebt: 0,
+      contractStatus: "Suspendido",
+      invoicesConfirmed: true,
+      invoices: [],
+      profileConfirmed: true,
+      planName: "Fibra 200",
+      planConfirmed: true,
+      clientName: "Ana Pérez",
+      zone: "Calle 1",
+    });
+
+    expect(snapshot.clear).toBe(true);
+    expect(snapshot.account).toBe("Suspendido");
+    expect(snapshot.contractStatus).toBe("Suspendido");
+    expect(snapshot.planName).toBe("Fibra 200");
+    expect(snapshot.clientName).toBe("Ana Pérez");
   });
 
   it("ignora facturas anuladas", () => {
@@ -228,8 +251,30 @@ describe("billing identity", () => {
       bcvRateLabel: "N/D",
     });
     expect(lines.join("\n")).toContain("facturacion_fuente: no_confirmada");
+    expect(lines.join("\n")).toContain("estado_contrato_crm: no_confirmado");
     expect(lines.join("\n")).toContain("Prohibido decir que no debe");
     expect(lines.join("\n")).toContain("Saluda usando nombre_crm");
+  });
+
+  it("inyecta el estado de contrato confirmado por SAE", () => {
+    const snapshot = buildBillingSnapshot({
+      saldoActual: 0,
+      montoPendienteConciliar: 0,
+      categoryDebt: 0,
+      contractStatus: "Activo",
+      invoicesConfirmed: true,
+      invoices: [],
+    });
+    const lines = buildBillingIdentityLines({
+      recognized: true,
+      conversationStart: true,
+      snapshot,
+      debtUsdLabel: "USD 0.00",
+      debtBsLabel: "N/D",
+      bcvRateLabel: "N/D",
+    });
+    expect(lines.join("\n")).toContain("estado_contrato_crm: Activo");
+    expect(lines.join("\n")).toContain("facturacion_fuente: sae_en_vivo");
   });
 
   it("pide identificar un WhatsApp sin ficha y escalar si no está en el sistema", () => {
@@ -258,6 +303,11 @@ describe("billing identity", () => {
       invoicesConfirmed: true,
       abonadoId: "ab-1",
       calculatedAt: "2026-12-16T12:00:00.000Z",
+      profileConfirmed: true,
+      planName: "Fibra 200",
+      planConfirmed: true,
+      clientName: "Ana Pérez",
+      zone: "Calle 1",
       invoices: [
         { numero: "F-100", fecha: "2026-12-01", monto: 25, estado: "Pendiente" },
       ],
@@ -269,6 +319,11 @@ describe("billing identity", () => {
     const stored = readStoredBillingSnapshot(raw);
     expect(stored?.hasDebt).toBe(true);
     expect(stored?.pendingInvoice?.numero).toBe("F-100");
+    expect(stored?.contractStatus).toBe("Activo");
+    expect(stored?.planName).toBe("Fibra 200");
+    expect(stored?.planConfirmed).toBe(true);
+    expect(stored?.clientName).toBe("Ana Pérez");
+    expect(stored?.zone).toBe("Calle 1");
     expect(JSON.parse(raw).cedula).toBe("123");
     expect(readStoredBillingSnapshot(JSON.stringify({ debt: 0, hasDebt: false }))).toBeNull();
   });

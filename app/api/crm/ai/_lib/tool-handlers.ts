@@ -489,14 +489,16 @@ const handleLookup = async (
     const quotedDebt = quoteableDebtUsd(billing);
     ctx.clientId = identified.clientId;
     ctx.linkedCedula = identified.cedula;
-    ctx.linkedClientName = identified.name;
+    ctx.linkedClientName = billing.clientName || identified.name;
     ctx.linkedDebtUsd = quotedDebt;
     ctx.lastLookupCedula = identified.cedula;
 
     const fx =
       quotedDebt != null && quotedDebt > 0 ? await enrichDebtWithBcv(quotedDebt) : null;
     const serviceSuspended =
-      billing.serviceSuspended === true || identified.status === "Suspendido";
+      billing.serviceSuspended === true ||
+      billing.contractStatus === "Suspendido" ||
+      identified.status === "Suspendido";
 
     return {
       name: LOOKUP_SAE_TOOL,
@@ -508,11 +510,12 @@ const handleLookup = async (
         linked: true,
         created: identified.created,
         client_id: identified.clientId,
-        name: identified.name,
+        name: billing.clientName || identified.name,
         account_status: billing.confirmed ? billing.account : null,
-        service_status: identified.status,
+        service_status: billing.contractStatus || identified.status,
         service_suspended: serviceSuspended,
-        zone: identified.zone,
+        plan: billing.planConfirmed ? billing.planName : null,
+        zone: billing.zone || identified.zone,
         contracts: identified.contracts,
         facturacion_confirmada: billing.confirmed,
         debt: quotedDebt,

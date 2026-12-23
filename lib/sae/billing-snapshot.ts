@@ -2,11 +2,13 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { ClientAccountStatus } from "@/app/crm/_lib/types";
 import {
   asRecord,
+  buildSaePlanLabel,
   digitsOnly,
   isSaeImportFranchise,
   parseSaeMoney,
   pickSaePerson,
   readAbonado,
+  readSaeServices,
   SAE_IMPORT_FRANCHISE,
   saeContractStatus,
 } from "./contract";
@@ -28,6 +30,8 @@ export type BillingInvoice = {
   estado: string | null;
 };
 
+export type BillingContractStatus = "Activo" | "Suspendido" | "Inactivo";
+
 export type BillingSnapshot = {
   source: "sae";
   confirmed: boolean;
@@ -42,6 +46,13 @@ export type BillingSnapshot = {
   serviceSuspended: boolean | null;
   calculatedAt: string;
   abonadoId: string | null;
+  contractStatus: BillingContractStatus | null;
+  contractStatusRaw: string | null;
+  profileConfirmed: boolean;
+  planName: string | null;
+  planConfirmed: boolean;
+  clientName: string | null;
+  zone: string | null;
 };
 
 export type BillingSessionMessage = {
@@ -187,6 +198,11 @@ export const buildBillingSnapshot = (input: {
   invoicesConfirmed: boolean;
   abonadoId?: string | null;
   calculatedAt?: string;
+  profileConfirmed?: boolean;
+  planName?: string | null;
+  planConfirmed?: boolean;
+  clientName?: string | null;
+  zone?: string | null;
 }): BillingSnapshot => {
   const invoices = dedupeInvoices(input.invoices);
   const open = invoices.filter((invoice) => isOpenInvoiceStatus(invoice.estado));
@@ -205,8 +221,8 @@ export const buildBillingSnapshot = (input: {
   const debt = roundMoney(Math.max(saldoDue, invoiceSum, categoryDue));
   const hasDebt = debt > 0 || open.length > 0;
   const paymentInReview = (input.montoPendienteConciliar || 0) > 0;
-  const serviceSuspended =
-    saeContractStatus(input.contractStatus) === "Suspendido";
+  const mappedContractStatus = saeContractStatus(input.contractStatus);
+  const serviceSuspended = mappedContractStatus === "Suspendido";
   const clear =
     input.saldoActual != null &&
     input.saldoActual <= 0 &&
@@ -236,11 +252,32 @@ export const buildBillingSnapshot = (input: {
     serviceSuspended,
     calculatedAt: input.calculatedAt || new Date().toISOString(),
     abonadoId: input.abonadoId?.trim() || null,
+    contractStatus: mappedContractStatus,
+    contractStatusRaw: textOrNull(input.contractStatus),
+    profileConfirmed: input.profileConfirmed === true,
+    planName: textOrNull(input.planName),
+    planConfirmed: input.planConfirmed === true,
+    clientName: textOrNull(input.clientName),
+    zone: textOrNull(input.zone),
   };
 };
 
 export const unconfirmedBillingSnapshot = (
   calculatedAt = new Date().toISOString(),
+  profile?: Partial<
+    Pick<
+      BillingSnapshot,
+      | "abonadoId"
+      | "contractStatus"
+      | "contractStatusRaw"
+      | "profileConfirmed"
+      | "planName"
+      | "planConfirmed"
+      | "clientName"
+      | "zone"
+      | "serviceSuspended"
+    >
+  >,
 ): BillingSnapshot => ({
   source: "sae",
   confirmed: false,
@@ -251,9 +288,16 @@ export const unconfirmedBillingSnapshot = (
   invoicesConfirmed: false,
   account: null,
   pendingInvoice: null,
-  serviceSuspended: null,
+  serviceSuspended: profile?.serviceSuspended ?? null,
   calculatedAt,
-  abonadoId: null,
+  abonadoId: profile?.abonadoId ?? null,
+  contractStatus: profile?.contractStatus ?? null,
+  contractStatusRaw: profile?.contractStatusRaw ?? null,
+  profileConfirmed: profile?.profileConfirmed === true,
+  planName: profile?.planName ?? null,
+  planConfirmed: profile?.planConfirmed === true,
+  clientName: profile?.clientName ?? null,
+  zone: profile?.zone ?? null,
 });
 
 export const formatPendingInvoiceLabel = (invoice: BillingInvoice | null) => {
@@ -309,10 +353,11 @@ export const buildBillingIdentityLines = (input: {
     lines.push(
       "- facturacion_fuente: no_confirmada",
       "- estado_cuenta_crm: no_confirmada",
+      `- estado_contrato_crm: ${snapshot?.contractStatus || "no_confirmado"}`,
       "- deuda_usd_crm: no_confirmada",
       "- deuda_bs_crm: no_confirmada",
       "- factura_pendiente: no_confirmada",
-      "- deuda_quote_rule: SAE no confirmó la factura en este turno. Prohibido decir que no debe, que está al día o que no tiene factura pendiente. Si pregunta saldo, deuda o factura, di que no puedes confirmarlo ahora y llama escalate_to_human.",
+      "- deuda_quote_rule: SAE no confirmó la factura en este turno. Prohibido decir que no debe, que está al día o que no tiene factura pendiente. Si pregunta saldo, deuda, factura o estado de la conexión, di que no puedes confirmarlo ahora y llama escalate_to_human.",
     );
     return lines.filter((line): line is string => Boolean(line));
   }
@@ -326,6 +371,7 @@ export const buildBillingIdentityLines = (input: {
   lines.push(
     "- facturacion_fuente: sae_en_vivo",
     `- estado_cuenta_crm: ${snapshot.account || "no_confirmada"}`,
+    `- estado_contrato_crm: ${snapshot.contractStatus || "no_confirmado"}`,
     `- deuda_usd_crm: ${snapshot.hasDebt || snapshot.clear ? input.debtUsdLabel : "no_confirmada"}`,
     `- deuda_bs_crm: ${snapshot.hasDebt && snapshot.debt != null && snapshot.debt > 0 ? input.debtBsLabel : "no_confirmada"}`,
     `- tasa_bcv_crm: ${snapshot.hasDebt && snapshot.debt != null && snapshot.debt > 0 ? input.bcvRateLabel : "N/D"}`,
@@ -452,6 +498,16 @@ const snapshotFromStored = (
       typeof parsed.serviceSuspended === "boolean" ? parsed.serviceSuspended : null,
     calculatedAt: parsed.calculatedAt,
     abonadoId: textOrNull(parsed.abonadoId),
+    contractStatus: saeContractStatus(
+      textOrNull(parsed.contractState) || textOrNull(parsed.contractStatus),
+    ),
+    contractStatusRaw:
+      textOrNull(parsed.contractState) || textOrNull(parsed.contractStatus),
+    profileConfirmed: parsed.profileConfirmed === true,
+    planName: textOrNull(parsed.planName),
+    planConfirmed: parsed.planConfirmed === true,
+    clientName: textOrNull(parsed.clientName),
+    zone: textOrNull(parsed.zone),
   };
 };
 
@@ -497,6 +553,12 @@ export const serializeBillingEnvoicing = (
     source: "sae",
     facturacionConfirmada: true,
     abonadoId: snapshot.abonadoId,
+    contractState: snapshot.contractStatus || snapshot.contractStatusRaw,
+    profileConfirmed: snapshot.profileConfirmed,
+    planName: snapshot.planConfirmed ? snapshot.planName : textOrNull(base.planName),
+    planConfirmed: snapshot.planConfirmed,
+    clientName: snapshot.clientName || textOrNull(base.clientName),
+    zone: snapshot.zone || textOrNull(base.zone),
   });
 };
 
@@ -513,6 +575,27 @@ const withTimeout = async <T>(promise: Promise<T>, timeoutMs: number) => {
     if (timer) clearTimeout(timer);
   }
 };
+
+const settledTimeout = async <T>(promise: Promise<T>, timeoutMs: number) => {
+  try {
+    return { ok: true as const, value: await withTimeout(promise, timeoutMs) };
+  } catch {
+    return { ok: false as const, value: null };
+  }
+};
+
+const readSaePayloadData = (payload: unknown) => {
+  const root = asRecord(payload);
+  return root && "data" in root ? root.data : payload;
+};
+
+const saeGet = (
+  credentials: Parameters<typeof saeRequest>[0],
+  path: string,
+) =>
+  saeRequest(credentials, path, {
+    timeoutMs: SAE_READ_TIMEOUT_MS,
+  });
 
 const loadConnectedSae = async (supabase: SupabaseClient) => {
   const { data, error } = await supabase
@@ -577,9 +660,40 @@ const findAbonado = async (
 
 type ClientBillingRow = {
   id: number;
+  name: string | null;
   cedula: string | null;
   sae_abonado_id: string | null;
   envoicing: string | null;
+  plan: string | null;
+  zone: string | null;
+};
+
+const persistClientSnapshot = async (
+  supabase: SupabaseClient,
+  clientId: number,
+  current: ClientBillingRow,
+  snapshot: BillingSnapshot,
+) => {
+  const patch: Record<string, unknown> = {};
+  if (snapshot.confirmed) {
+    patch.envoicing = serializeBillingEnvoicing(current.envoicing, snapshot);
+    if (snapshot.account) patch.account = snapshot.account;
+  }
+  if (snapshot.clientName) patch.name = snapshot.clientName;
+  if (snapshot.zone) patch.zone = snapshot.zone;
+  if (snapshot.planConfirmed && snapshot.planName) patch.plan = snapshot.planName;
+  if (!String(current.sae_abonado_id || "").trim() && snapshot.abonadoId) {
+    patch.sae_abonado_id = snapshot.abonadoId;
+  }
+  if (!Object.keys(patch).length) return;
+
+  const { error: updateError } = await supabase.from("clients").update(patch).eq("id", clientId);
+  if (updateError) {
+    console.warn("[SAE_BILLING] persist_failed", {
+      clientId,
+      message: updateError.message,
+    });
+  }
 };
 
 export const refreshClientBillingFromSae = async (
@@ -588,7 +702,7 @@ export const refreshClientBillingFromSae = async (
 ): Promise<BillingSnapshot> => {
   const { data, error } = await supabase
     .from("clients")
-    .select("id, cedula, sae_abonado_id, envoicing")
+    .select("id, name, cedula, sae_abonado_id, envoicing, plan, zone")
     .eq("id", clientId)
     .maybeSingle<ClientBillingRow>();
 
@@ -598,52 +712,75 @@ export const refreshClientBillingFromSae = async (
   if (!credentials) return unconfirmedBillingSnapshot();
 
   let abonadoId = String(data.sae_abonado_id || "").trim();
-  let contractStatus: string | null = null;
+  let searchStatus: string | null = null;
+  let searchName: string | null = null;
+  let searchZone: string | null = null;
   if (!abonadoId) {
     const person = await withTimeout(
       findAbonado(credentials, String(data.cedula || "")),
       SAE_READ_TIMEOUT_MS + 500,
     ).catch(() => null);
     abonadoId = String(person?.abonadoId || person?.nroContrato || "").trim();
-    contractStatus = person?.estado || null;
+    searchStatus = person?.estado || null;
+    searchName = person?.nombreAbonado || null;
+    searchZone = person?.direccionServicio || null;
     if (!abonadoId) return unconfirmedBillingSnapshot();
   }
 
-  const resumenPromise = withTimeout(
-    saeRequest(credentials, `/v1/abonados/${encodeURIComponent(abonadoId)}/resumen`, {
-      timeoutMs: SAE_READ_TIMEOUT_MS,
-    }),
-    SAE_READ_TIMEOUT_MS + 500,
-  );
-  const facturasPromise = withTimeout(
-    saeRequest(
-      credentials,
-      `/v1/abonados/${encodeURIComponent(abonadoId)}/facturas?limit=20`,
-      { timeoutMs: SAE_READ_TIMEOUT_MS },
+  const encodedId = encodeURIComponent(abonadoId);
+  const [detalleResult, resumenResult, facturasResult, serviciosResult] = await Promise.all([
+    settledTimeout(saeGet(credentials, `/v1/abonados/${encodedId}`), SAE_READ_TIMEOUT_MS + 500),
+    settledTimeout(
+      saeGet(credentials, `/v1/abonados/${encodedId}/resumen`),
+      SAE_READ_TIMEOUT_MS + 500,
     ),
-    SAE_READ_TIMEOUT_MS + 500,
-  );
-
-  const [resumenResult, facturasResult] = await Promise.all([
-    resumenPromise.then((value) => ({ ok: true as const, value })).catch(() => ({ ok: false as const, value: null })),
-    facturasPromise.then((value) => ({ ok: true as const, value })).catch(() => ({ ok: false as const, value: null })),
+    settledTimeout(
+      saeGet(credentials, `/v1/abonados/${encodedId}/facturas?limit=20`),
+      SAE_READ_TIMEOUT_MS + 500,
+    ),
+    settledTimeout(
+      saeGet(credentials, `/v1/abonados/${encodedId}/servicios`),
+      SAE_READ_TIMEOUT_MS + 500,
+    ),
   ]);
 
   let saldoSource = resumenResult.ok ? resumenResult.value : null;
   if (!saldoSource) {
-    try {
-      saldoSource = await withTimeout(
-        saeRequest(credentials, `/v1/abonados/${encodeURIComponent(abonadoId)}/saldo`, {
-          timeoutMs: SAE_READ_TIMEOUT_MS,
-        }),
-        SAE_READ_TIMEOUT_MS + 500,
-      );
-    } catch {
-      saldoSource = null;
-    }
+    const saldoResult = await settledTimeout(
+      saeGet(credentials, `/v1/abonados/${encodedId}/saldo`),
+      SAE_READ_TIMEOUT_MS + 500,
+    );
+    saldoSource = saldoResult.ok ? saldoResult.value : null;
   }
 
-  if (!saldoSource && !facturasResult.ok) return unconfirmedBillingSnapshot();
+  const detail = detalleResult.ok
+    ? readAbonado(readSaePayloadData(detalleResult.value))
+    : null;
+  const services = serviciosResult.ok
+    ? readSaeServices(serviciosResult.value)
+    : [];
+  const planName = serviciosResult.ok ? buildSaePlanLabel(services) : null;
+  const contractStatusRaw =
+    detail?.estado || readSaldoBilling(saldoSource).contractStatus || searchStatus;
+  const mappedContractStatus = saeContractStatus(contractStatusRaw);
+  const profile = {
+    abonadoId,
+    contractStatus: mappedContractStatus,
+    contractStatusRaw,
+    profileConfirmed: detalleResult.ok,
+    planName,
+    planConfirmed: serviciosResult.ok,
+    clientName: detail?.nombreAbonado || searchName,
+    zone: detail?.direccionServicio || searchZone,
+    serviceSuspended:
+      mappedContractStatus == null ? null : mappedContractStatus === "Suspendido",
+  };
+
+  if (!saldoSource && !facturasResult.ok) {
+    const snapshot = unconfirmedBillingSnapshot(undefined, profile);
+    await persistClientSnapshot(supabase, clientId, data, snapshot);
+    return snapshot;
+  }
 
   const saldo = readSaldoBilling(saldoSource);
   const listed = facturasResult.ok ? readInvoiceList(facturasResult.value) : [];
@@ -652,26 +789,17 @@ export const refreshClientBillingFromSae = async (
     saldoActual: saldo.saldoActual,
     montoPendienteConciliar: saldo.montoPendienteConciliar,
     categoryDebt: saldo.categoryDebt,
-    contractStatus: saldo.contractStatus || contractStatus,
+    contractStatus: contractStatusRaw,
     invoices,
     invoicesConfirmed: facturasResult.ok,
     abonadoId,
+    profileConfirmed: profile.profileConfirmed,
+    planName: profile.planName,
+    planConfirmed: profile.planConfirmed,
+    clientName: profile.clientName,
+    zone: profile.zone,
   });
 
-  const envoicing = serializeBillingEnvoicing(data.envoicing, snapshot);
-  const patch: Record<string, unknown> = { envoicing };
-  if (snapshot.account) patch.account = snapshot.account;
-  if (!String(data.sae_abonado_id || "").trim() && abonadoId) {
-    patch.sae_abonado_id = abonadoId;
-  }
-
-  const { error: updateError } = await supabase.from("clients").update(patch).eq("id", clientId);
-  if (updateError) {
-    console.warn("[SAE_BILLING] persist_failed", {
-      clientId,
-      message: updateError.message,
-    });
-  }
-
+  await persistClientSnapshot(supabase, clientId, data, snapshot);
   return snapshot;
 };

@@ -219,12 +219,35 @@ const buildIdentityBlock = async (input: {
       }
     }
   }
+  const liveSnapshot = live?.snapshot ?? null;
   const pppProfile = profile?.pppProfile?.trim() || "N/D";
-  const planName =
+  const storedPlan =
     profile?.pppProfile?.trim() ||
     profile?.planName?.trim() ||
     input.client?.plan?.trim() ||
     "N/D";
+  const planName = !live
+    ? storedPlan
+    : !live.recognized
+      ? "N/D"
+      : liveSnapshot?.planConfirmed
+        ? liveSnapshot.planName?.trim() || "N/D"
+        : live.conversationStart || !liveSnapshot?.confirmed
+          ? "no_confirmado"
+          : storedPlan;
+  const zoneName = !live
+    ? input.client?.zone || "N/D"
+    : !live.recognized
+      ? "N/D"
+      : liveSnapshot?.zone?.trim() ||
+        (live.conversationStart && !liveSnapshot?.profileConfirmed
+          ? "no_confirmada"
+          : input.client?.zone || "N/D");
+  const clientName =
+    liveSnapshot?.clientName?.trim() ||
+    input.client?.name ||
+    input.client?.wa_name ||
+    "Desconocido";
 
   const ticketLine = input.employee
     ? input.employee.isSupervisor
@@ -262,11 +285,11 @@ const buildIdentityBlock = async (input: {
     `- conversation_id: ${input.conversationId}`,
     `- telefono_whatsapp: ${input.customerPhone || input.client?.whatsapp_id || input.client?.phone || "N/D"}`,
     `- cliente_crm_id: ${input.client?.id ?? "N/D"}`,
-    `- nombre_crm: ${input.client?.name || input.client?.wa_name || "Desconocido"}`,
+    `- nombre_crm: ${clientName}`,
     `- wa_name: ${input.client?.wa_name || "N/D"}`,
     `- plan: ${planName}`,
     `- perfil_ppp: ${pppProfile}`,
-    `- zona: ${input.client?.zone || "N/D"}`,
+    `- zona: ${zoneName}`,
     ...(billingLines || [
       `- estado_cuenta_crm: ${accountLabel}`,
       `- deuda_usd_crm: ${debtUsdLabel}`,
@@ -975,14 +998,22 @@ export const runAiAgent = async (input: {
           snapshot = unconfirmedBillingSnapshot();
         }
 
-        if (snapshot.confirmed) {
-          client = {
-            ...client,
-            account: snapshot.account ?? client.account,
-            sae_abonado_id: snapshot.abonadoId || client.sae_abonado_id,
-            envoicing: serializeBillingEnvoicing(client.envoicing, snapshot),
-          };
-        }
+        client = {
+          ...client,
+          name: snapshot.clientName || client.name,
+          plan:
+            snapshot.planConfirmed && snapshot.planName
+              ? snapshot.planName
+              : client.plan,
+          zone: snapshot.zone || client.zone,
+          account: snapshot.confirmed
+            ? snapshot.account ?? client.account
+            : client.account,
+          sae_abonado_id: snapshot.abonadoId || client.sae_abonado_id,
+          envoicing: snapshot.confirmed
+            ? serializeBillingEnvoicing(client.envoicing, snapshot)
+            : client.envoicing,
+        };
       } else {
         snapshot = stored;
       }
