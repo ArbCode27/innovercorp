@@ -28,6 +28,7 @@ export type WisproClientHit = {
   name: string;
   national_identification_number: string | null;
   phone_mobile: string | null;
+  nro_contrato?: string | null;
 };
 
 export type WisproContractHit = {

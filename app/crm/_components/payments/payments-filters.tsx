@@ -212,7 +212,7 @@ export const PaymentsFilters = ({
               id="crm-payments-search"
               value={searchTerm}
               onChange={(event) => onSearchChange(event.target.value)}
-              placeholder="Buscar cédula o nombre..."
+              placeholder="Nombre, cédula, abonado o referencia"
               className={`h-10 pl-9 ${searchTerm ? "pr-8" : ""} ${CRM_SURFACES.border}  ${CRM_SURFACES.textPrimary} ${CRM_SURFACES.placeholder}`}
             />
             {searchTerm ? (

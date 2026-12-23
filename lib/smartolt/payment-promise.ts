@@ -752,6 +752,7 @@ export type PaymentPromiseListItem = {
   client_id: number;
   client_name: string | null;
   cedula: string | null;
+  nro_contrato: string | null;
   payment_id: string;
   transaction_code: string | null;
   status: string;
@@ -874,17 +875,29 @@ export const listPaymentPromises = async (
   const clientIds = [...new Set(rows.map((row) => row.client_id))];
   const paymentIds = [...new Set(rows.map((row) => row.payment_id))];
 
-  const clientsById = new Map<number, { name: string | null; cedula: string | null }>();
+  const clientsById = new Map<
+    number,
+    { name: string | null; cedula: string | null; nro_contrato: string | null }
+  >();
   if (clientIds.length) {
-    const { data: clients, error: clientsError } = await supabase
+    const primary = await supabase
       .from("clients")
-      .select("id, name, cedula")
+      .select("id, name, cedula, nro_contrato")
       .in("id", clientIds);
-    if (clientsError) throw new Error(clientsError.message);
-    for (const client of clients || []) {
+    let clients = (primary.data || []) as Array<Record<string, unknown>>;
+    if (primary.error) {
+      const fallback = await supabase
+        .from("clients")
+        .select("id, name, cedula")
+        .in("id", clientIds);
+      if (fallback.error) throw new Error(fallback.error.message);
+      clients = (fallback.data || []) as Array<Record<string, unknown>>;
+    }
+    for (const client of clients) {
       clientsById.set(Number(client.id), {
         name: client.name ? String(client.name) : null,
         cedula: client.cedula ? String(client.cedula) : null,
+        nro_contrato: client.nro_contrato ? String(client.nro_contrato) : null,
       });
     }
   }
@@ -911,6 +924,7 @@ export const listPaymentPromises = async (
       client_id: row.client_id,
       client_name: client?.name || null,
       cedula: client?.cedula || null,
+      nro_contrato: client?.nro_contrato || null,
       payment_id: row.payment_id,
       transaction_code: paymentsById.get(row.payment_id) || null,
       status: row.status,

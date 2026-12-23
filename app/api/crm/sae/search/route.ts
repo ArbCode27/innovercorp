@@ -15,6 +15,7 @@ export const dynamic = "force-dynamic";
 
 const searchSchema = z.object({
   agent_id: z.coerce.number().int().positive().optional(),
+  query: z.string().trim().max(200).optional(),
   cedula: z.string().trim().max(40).optional(),
   nombre: z.string().trim().max(200).optional(),
   nroContrato: z.string().trim().max(80).optional(),
@@ -37,13 +38,20 @@ export const POST = async (request: NextRequest) => {
   const session = await requireCrmSession(request, { body });
   if ("error" in session) return session.error;
 
+  const unifiedQuery = parsed.data.query?.trim() || "";
   const criteria = validateSaeSearchInput(parsed.data);
-  if (!criteria.ok) {
+  if (!unifiedQuery && !criteria.ok) {
     return NextResponse.json(
       {
         error:
-          "Indica el número de abonado (por ejemplo CU001625), una cédula o una cuenta de pago.",
+          "Indica el número de abonado (por ejemplo CU001625), una cédula o un nombre.",
       },
+      { status: 400 },
+    );
+  }
+  if (unifiedQuery && unifiedQuery.length < 2) {
+    return NextResponse.json(
+      { error: "Escribe al menos 2 caracteres para buscar." },
       { status: 400 },
     );
   }
@@ -55,10 +63,15 @@ export const POST = async (request: NextRequest) => {
 
   try {
     const franchise = parsed.data.franquiciaNombre?.trim() || SAE_IMPORT_FRANCHISE;
-    if (criteria.nroContrato && !criteria.cedula && !criteria.nombre && !criteria.nroCuentaPago) {
+    const candidateQuery =
+      unifiedQuery ||
+      (criteria.nroContrato && !criteria.cedula && !criteria.nombre && !criteria.nroCuentaPago
+        ? criteria.nroContrato
+        : "");
+    if (candidateQuery) {
       const matches = await searchSaeLinkCandidates({
         credentials: loaded.credentials,
-        query: criteria.nroContrato,
+        query: candidateQuery,
         supabase: session.supabase,
         organizationId: session.organizationId,
       });

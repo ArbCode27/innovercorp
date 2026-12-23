@@ -1,3 +1,4 @@
+import { clientRecordMatchesQuery } from "@/lib/crm-client-search";
 import { formatCrmDayLabel, getCrmDateKey, groupMessagesByDay } from "./formatters";
 import type { ConversationHistory, HistoryMessage, Message } from "./types";
 
@@ -65,19 +66,24 @@ export const matchesHistorySearch = (
   entry: ConversationHistory,
   searchTerm: string,
 ) => {
-  const normalized = searchTerm.trim().toLowerCase();
+  const normalized = searchTerm.trim();
   if (!normalized) return true;
 
-  const fields = [
-    entry.client_name,
-    entry.client_phone,
-    entry.client_plan,
-    entry.client_zone,
-    entry.summary,
-    String(getHistorySourceConversationId(entry) ?? ""),
-  ];
-
-  if (fields.some((field) => field?.toLowerCase().includes(normalized))) {
+  if (
+    clientRecordMatchesQuery(
+      {
+        name: entry.client_name,
+        phone: entry.client_phone,
+      },
+      normalized,
+      [
+        entry.client_plan,
+        entry.client_zone,
+        entry.summary,
+        String(getHistorySourceConversationId(entry) ?? ""),
+      ],
+    )
+  ) {
     return true;
   }
 

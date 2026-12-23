@@ -7,6 +7,7 @@ import {
   parseHistoryListQuery,
 } from "@/app/crm/_lib/history-query";
 import type { ConversationHistory } from "@/app/crm/_lib/types";
+import { findClientsByIdentityQuery } from "@/lib/crm-client-search-lookup";
 
 export const dynamic = "force-dynamic";
 
@@ -31,13 +32,23 @@ export async function GET(request: NextRequest) {
     }
     if (query.q) {
       const term = escapeIlike(query.q);
-      requestQuery = requestQuery.or(
-        [
-          `client_name.ilike.%${term}%`,
-          `client_phone.ilike.%${term}%`,
-          `summary.ilike.%${term}%`,
-        ].join(","),
-      );
+      const clauses = [
+        `client_name.ilike.%${term}%`,
+        `client_phone.ilike.%${term}%`,
+        `summary.ilike.%${term}%`,
+      ];
+      try {
+        const matches = await findClientsByIdentityQuery(supabase, query.q);
+        const clientIds = matches
+          .map((row) => row.id)
+          .filter((id) => Number.isInteger(id) && id > 0);
+        if (clientIds.length) {
+          clauses.push(`client_id.in.(${clientIds.join(",")})`);
+        }
+      } catch (lookupError) {
+        console.error("History client identity lookup:", lookupError);
+      }
+      requestQuery = requestQuery.or(clauses.join(","));
     }
 
     const { data, error, count } = await requestQuery;

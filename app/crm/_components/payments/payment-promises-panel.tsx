@@ -41,6 +41,7 @@ import {
   PROMISE_REASON_LABELS,
   promiseRemainingIsUrgent,
 } from "@/lib/smartolt/coverage";
+import { clientRecordMatchesQuery } from "@/lib/crm-client-search";
 import { CRM_STORAGE_KEY } from "../../_lib/constants";
 import { CRM_SURFACES } from "../../_lib/crm-theme";
 import { PaymentsPagination } from "./payments-filters";
@@ -49,6 +50,7 @@ type PromiseRow = {
   id: string;
   client_name: string | null;
   cedula: string | null;
+  nro_contrato: string | null;
   transaction_code: string | null;
   status: string;
   monthly_amount: number;
@@ -96,12 +98,6 @@ const moneyFormat = new Intl.NumberFormat("es-VE", {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
 });
-
-const foldText = (value: string) =>
-  value
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase();
 
 const readAgentId = () => {
   if (typeof window === "undefined") return null;
@@ -176,16 +172,17 @@ export const PaymentPromisesPanel = ({
   }, [searchTerm, statusFilter]);
 
   const filteredRows = useMemo(() => {
-    const query = foldText(searchTerm.trim());
     return rows.filter((row) => {
       if (statusFilter !== "all" && row.status !== statusFilter) return false;
-      if (!query) return true;
-      const haystack = foldText(
-        [row.client_name, row.cedula, row.transaction_code, ...row.onu_external_ids]
-          .filter(Boolean)
-          .join(" "),
+      return clientRecordMatchesQuery(
+        {
+          name: row.client_name,
+          cedula: row.cedula,
+          nro_contrato: row.nro_contrato,
+        },
+        searchTerm,
+        [row.transaction_code, ...row.onu_external_ids],
       );
-      return haystack.includes(query);
     });
   }, [rows, searchTerm, statusFilter]);
 
@@ -263,7 +260,7 @@ export const PaymentPromisesPanel = ({
               id="promise-client-search"
               value={searchTerm}
               onChange={(event) => setSearchTerm(event.target.value)}
-              placeholder="Buscar cliente, cédula o referencia"
+              placeholder="Nombre, cédula, abonado o referencia"
               className={`h-10 pl-9 ${searchTerm ? "pr-9" : ""}`}
             />
             {searchTerm ? (

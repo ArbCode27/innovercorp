@@ -102,6 +102,21 @@ describe("applyListFilters", () => {
     expect(orCall?.args[0]).toContain("cedula.ilike.%28123456%");
   });
 
+  it("incluye clientes encontrados por número de abonado", () => {
+    const query = createMockQuery();
+    const filters: ListCrmPaymentsFilters = {
+      q: "CU001625",
+      matchedClientIds: [12, 18],
+      matchedCedulas: ["27015967"],
+    };
+
+    applyListFilters(query, filters, { includeStatus: false });
+
+    const orCall = query.calls.find((c) => c.method === "or");
+    expect(orCall?.args[0]).toContain("client_id.in.(12,18)");
+    expect(orCall?.args[0]).toContain("cedula.eq.27015967");
+  });
+
   it("applies status and bank filters alongside search", () => {
     const query = createMockQuery();
     const filters: ListCrmPaymentsFilters = {

@@ -1,3 +1,4 @@
+import { foldSearchText, nameSearchTokens } from "../wispro-client-search";
 import {
   digitsOnly,
   isSaeImportFranchise,
@@ -23,6 +24,23 @@ export const subscriberQueryAttempts = (value: string) => {
 export const looksLikeCedulaQuery = (value: string) => {
   const compact = compactSubscriber(value).toUpperCase();
   return /^(?:[VEJG])?\d{5,20}$/.test(compact);
+};
+
+export const looksLikeSubscriberQuery = (value: string) => {
+  const compact = compactSubscriber(value).toUpperCase();
+  if (!compact || looksLikeCedulaQuery(value)) return false;
+  if (/^[A-Z]{1,4}\d{3,}$/.test(compact)) return true;
+  const digits = subscriberDigits(compact);
+  return digits.length >= 3 && digits.length <= 4 && digits === compact;
+};
+
+export const looksLikeClientNameQuery = (value: string) => {
+  const letters = foldSearchText(value).replace(/[^a-z]/g, "");
+  return (
+    letters.length >= 3 &&
+    !looksLikeCedulaQuery(value) &&
+    !looksLikeSubscriberQuery(value)
+  );
 };
 
 export const subscriberNumbersMatch = (
@@ -134,13 +152,95 @@ export const searchFranchiseCedula = async (
   return collect();
 };
 
-/** Primero el número de abonado; si no hay resultado y el dato es cédula, busca por cédula. */
-export const searchFranchiseSubscriberOrCedula = async (
+const matchesNombreInFranchise = (item: SaeAbonadoListItem, query: string) => {
+  const franchise = String(item.franquiciaNombre || "").trim();
+  if (franchise && !isSaeImportFranchise(franchise)) return false;
+
+  const haystack = foldSearchText(String(item.nombreAbonado || ""));
+  const tokens = nameSearchTokens(query);
+  if (!tokens.length) return haystack.includes(foldSearchText(query));
+  return tokens.every((token) => haystack.includes(token));
+};
+
+export const searchFranchiseNombre = async (
+  credentials: SaeCredentials,
+  nombre: string,
+) => {
+  const trimmed = nombre.trim();
+  if (!looksLikeClientNameQuery(trimmed)) return [] as SaeAbonadoListItem[];
+
+  const collect = async (franquiciaNombre?: string) => {
+    const result = await searchSaeAbonados(credentials, {
+      nombre: trimmed,
+      franquiciaNombre,
+      limit: 20,
+    });
+    return result.data
+      .map(readAbonado)
+      .filter((item) => matchesNombreInFranchise(item, trimmed));
+  };
+
+  try {
+    const scoped = await collect(SAE_IMPORT_FRANCHISE);
+    if (scoped.length) return scoped;
+  } catch {
+    // La búsqueda con franquicia puede fallar; se reintenta solo con nombre.
+  }
+
+  return collect();
+};
+
+const uniqueAbonados = (items: SaeAbonadoListItem[]) => {
+  const seen = new Set<string>();
+  return items.filter((item) => {
+    const key = String(item.abonadoId || item.nroContrato || "").trim();
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+};
+
+/** Busca por abonado, cédula o nombre, empezando por el criterio más probable. */
+export const searchFranchiseClientQuery = async (
   credentials: SaeCredentials,
   query: string,
 ) => {
-  const bySubscriber = await searchFranchiseSubscriber(credentials, query);
-  if (bySubscriber.length) return bySubscriber;
-  if (!looksLikeCedulaQuery(query)) return [] as SaeAbonadoListItem[];
-  return searchFranchiseCedula(credentials, query);
+  const trimmed = query.trim();
+  if (!trimmed) return [] as SaeAbonadoListItem[];
+
+  const attempts: Array<() => Promise<SaeAbonadoListItem[]>> = [];
+  if (looksLikeSubscriberQuery(trimmed)) {
+    attempts.push(
+      () => searchFranchiseSubscriber(credentials, trimmed),
+      () => searchFranchiseCedula(credentials, trimmed),
+      () => searchFranchiseNombre(credentials, trimmed),
+    );
+  } else if (looksLikeCedulaQuery(trimmed)) {
+    attempts.push(
+      () => searchFranchiseCedula(credentials, trimmed),
+      () => searchFranchiseSubscriber(credentials, trimmed),
+      () => searchFranchiseNombre(credentials, trimmed),
+    );
+  } else {
+    attempts.push(
+      () => searchFranchiseNombre(credentials, trimmed),
+      () => searchFranchiseSubscriber(credentials, trimmed),
+      () => searchFranchiseCedula(credentials, trimmed),
+    );
+  }
+
+  const collected: SaeAbonadoListItem[] = [];
+  for (const attempt of attempts) {
+    const matches = await attempt();
+    collected.push(...matches);
+    if (collected.length) return uniqueAbonados(collected);
+  }
+
+  return [] as SaeAbonadoListItem[];
 };
+
+/** Primero el número de abonado; si no hay resultado, prueba cédula y nombre. */
+export const searchFranchiseSubscriberOrCedula = async (
+  credentials: SaeCredentials,
+  query: string,
+) => searchFranchiseClientQuery(credentials, query);

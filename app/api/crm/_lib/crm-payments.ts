@@ -7,6 +7,7 @@ import {
 } from "@/app/crm/_lib/payments";
 import { roundMoney } from "@/app/crm/_lib/payment-amount-compare";
 import { SAE_STAGES, type SaeStage } from "@/lib/sae/contract";
+import { findClientsByIdentityQuery } from "@/lib/crm-client-search-lookup";
 
 export const CRM_PAYMENT_STATUSES = [
   "RECIBIDO",
@@ -136,6 +137,8 @@ export type ListCrmPaymentsFilters = {
   saeStage?: SaeStage | "all" | null;
   bank?: string | null;
   q?: string | null;
+  matchedClientIds?: number[] | null;
+  matchedCedulas?: string[] | null;
   limit?: number;
   offset?: number;
 };
@@ -588,15 +591,25 @@ export const applyListFilters = <T>(
 
   if (search) {
     const digits = search.replace(/\D/g, "");
+    const clauses = [
+      `cedula.ilike.%${search}%`,
+      `client_name.ilike.%${search}%`,
+      `transaction_code.ilike.%${search}%`,
+    ];
     if (digits && digits !== search && digits.length >= 4) {
-      next = next.or(
-        `cedula.ilike.%${search}%,client_name.ilike.%${search}%,cedula.ilike.%${digits}%,transaction_code.ilike.%${digits}%`,
-      );
-    } else {
-      next = next.or(
-        `cedula.ilike.%${search}%,client_name.ilike.%${search}%,transaction_code.ilike.%${search}%`,
-      );
+      clauses.push(`cedula.ilike.%${digits}%`, `transaction_code.ilike.%${digits}%`);
     }
+    const clientIds = (filters.matchedClientIds || []).filter(
+      (id) => Number.isInteger(id) && id > 0,
+    );
+    if (clientIds.length) {
+      clauses.push(`client_id.in.(${clientIds.join(",")})`);
+    }
+    for (const cedula of filters.matchedCedulas || []) {
+      const digitsCedula = digitsOnly(cedula);
+      if (digitsCedula) clauses.push(`cedula.eq.${digitsCedula}`);
+    }
+    next = next.or([...new Set(clauses)].join(","));
   }
 
   return next as T;
@@ -681,16 +694,39 @@ const emptyStatusCounts = (): CrmPaymentStatusCounts => ({
   ERROR: 0,
 });
 
+const withClientIdentityMatches = async (
+  supabase: SupabaseClient,
+  filters: ListCrmPaymentsFilters,
+): Promise<ListCrmPaymentsFilters> => {
+  const search = filters.q ? sanitizeSearch(filters.q) : "";
+  if (!search) return filters;
+
+  try {
+    const matches = await findClientsByIdentityQuery(supabase, search);
+    return {
+      ...filters,
+      matchedClientIds: matches.map((row) => row.id),
+      matchedCedulas: matches
+        .map((row) => digitsOnly(row.cedula))
+        .filter((value): value is string => Boolean(value)),
+    };
+  } catch (error) {
+    console.error("[CRM_PAYMENTS] client identity lookup failed", error);
+    return filters;
+  }
+};
+
 export const listCrmPayments = async (
   supabase: SupabaseClient,
   filters: ListCrmPaymentsFilters,
 ) => {
   const limit = Math.min(Math.max(filters.limit ?? 50, 1), 2000);
   const offset = Math.max(filters.offset ?? 0, 0);
+  const resolvedFilters = await withClientIdentityMatches(supabase, filters);
 
   const listQuery = applyListFilters(
     supabase.from("crm_payments").select("*", { count: "exact" }),
-    filters,
+    resolvedFilters,
     { includeStatus: true },
   );
 
@@ -703,20 +739,20 @@ export const listCrmPayments = async (
   // Bank statistics aggregate across the filtered date range and search query
   const bankStatsQuery = applyListFilters(
     supabase.from("crm_payments").select("bank, amount, status").limit(2000),
-    { ...filters, bank: undefined },
+    { ...resolvedFilters, bank: undefined },
     { includeStatus: false },
   );
 
   const countQueries = CRM_PAYMENT_STATUSES.map((status) =>
     applyListFilters(
       supabase.from("crm_payments").select("id", { count: "exact", head: true }),
-      { ...filters, status },
+      { ...resolvedFilters, status },
       { includeStatus: true },
     ),
   );
 
   const orderColumn =
-    filters.dateType === "approval" ? "approved_at" : "created_at";
+    resolvedFilters.dateType === "approval" ? "approved_at" : "created_at";
 
   let [listResult, banksResult, bankStatsResult, ...countResults] = await Promise.all([
     listQuery
@@ -729,16 +765,16 @@ export const listCrmPayments = async (
 
   if (
     listResult.error &&
-    filters.dateType === "approval" &&
+    resolvedFilters.dateType === "approval" &&
     listResult.error.message.includes("approved_at")
   ) {
     console.warn(
       "[CRM_PAYMENTS] approved_at column unavailable, using updated_at fallback",
     );
     const fallbackFilters: ListCrmPaymentsFilters = {
-      ...filters,
+      ...resolvedFilters,
       dateType: "updated_at_fallback",
-      status: filters.status || "APROBADO",
+      status: resolvedFilters.status || "APROBADO",
     };
     const fallbackListQuery = applyListFilters(
       supabase.from("crm_payments").select("*", { count: "exact" }),

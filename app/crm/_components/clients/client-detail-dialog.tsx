@@ -80,6 +80,10 @@ export const ClientDetailDialog = ({
             <div className="grid gap-4 sm:grid-cols-2">
               <DetailField label="Teléfono" value={client.phone || client.whatsapp_id || "—"} />
               <DetailField label="Cédula" value={client.cedula || "—"} />
+              <DetailField
+                label="Número de abonado"
+                value={client.nro_contrato || "—"}
+              />
               <DetailField label="Sucursal" value={client.franquicia?.trim() || "Sin sucursal"} />
               <DetailField label="Plan" value={client.plan || "—"} />
               <div className="space-y-1">

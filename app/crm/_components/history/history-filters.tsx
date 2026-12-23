@@ -36,7 +36,7 @@ export const HistoryFilters = ({
         id="crm-history-search"
         value={searchTerm}
         onChange={(event) => onSearchChange(event.target.value)}
-        placeholder="Buscar cliente, teléfono o resumen..."
+        placeholder="Nombre, cédula, abonado, teléfono o resumen"
         className={`pl-9 ${CRM_SURFACES.border}  ${CRM_SURFACES.textPrimary} ${CRM_SURFACES.placeholder}`}
       />
     </div>

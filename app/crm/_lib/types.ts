@@ -89,6 +89,7 @@ export interface Client {
   account: ClientAccountStatus | null;
   wispro_id?: string | null;
   sae_abonado_id?: string | null;
+  nro_contrato?: string | null;
   franquicia?: string | null;
   cedula?: string | null;
   whatsapp_id?: string | null;

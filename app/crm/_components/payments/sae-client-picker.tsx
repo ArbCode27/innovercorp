@@ -85,12 +85,12 @@ export const SaeClientPicker = ({
     if (mode === "cedula") {
       if (digits.length < 4) return;
       body.cedula = digits;
-    } else if (digits.length < 3) {
-      setError("Escribe el número de abonado, por ejemplo CU001625.");
+    } else if (trimmed.length < 2) {
+      setError("Escribe el número de abonado, la cédula o el nombre.");
       setResults([]);
       return;
     } else {
-      body.nroContrato = trimmed;
+      body.query = trimmed;
     }
 
     setIsSearching(true);
@@ -114,7 +114,7 @@ export const SaeClientPicker = ({
         onChange(picks[0]);
         setIsChanging(false);
       } else if (!picks.length) {
-        setError("No hay un abonado de CUA con ese dato.");
+        setError("No hay un abonado de CUA con ese nombre, cédula o número.");
       }
     } catch (searchError) {
       setResults([]);
@@ -217,7 +217,7 @@ export const SaeClientPicker = ({
   return (
     <div className="space-y-2 rounded-xl border border-border/60 bg-muted/20 p-3">
       <Label htmlFor={`sae-client-search-${agentId}`} className="text-xs font-medium">
-        Número de abonado
+        Número de abonado, cédula o nombre
       </Label>
       <div className="flex gap-2">
         <Input
@@ -230,8 +230,8 @@ export const SaeClientPicker = ({
               handleSearch();
             }
           }}
-          placeholder="CU001625"
-          aria-label="Buscar abonado por número"
+          placeholder="CU001625, cédula o nombre"
+          aria-label="Buscar abonado por número, cédula o nombre"
           className="h-9 text-sm"
         />
         <Button

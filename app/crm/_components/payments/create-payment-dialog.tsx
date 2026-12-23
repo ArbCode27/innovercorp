@@ -275,7 +275,7 @@ export const CreatePaymentDialog = ({
               Registrar Pago Manual
             </DialogTitle>
             <DialogDescription className="text-xs text-muted-foreground">
-              Busca el abonado en SAE por nombre o cédula y registra el pago en el CRM.
+              Busca el abonado en SAE por número, cédula o nombre y registra el pago en el CRM.
             </DialogDescription>
           </DialogHeader>
 

@@ -67,8 +67,8 @@ export const ConversationDetails = ({
         ) : (
           <div className="space-y-3">
             <p className="text-sm text-amber-700 dark:text-amber-300">
-              Número desconocido. Busca al cliente en SAE por cédula o nombre para asociarlo a esta
-              conversación.
+              Número desconocido. Busca al cliente en SAE por número de abonado, cédula o nombre para
+              asociarlo a esta conversación.
             </p>
             {onOpenSaeLink ? (
               <Button type="button" variant="secondary" size="sm" onClick={onOpenSaeLink}>

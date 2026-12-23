@@ -40,6 +40,10 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import {
+  CLIENT_IDENTITY_SEARCH_PLACEHOLDER,
+  clientRecordMatchesQuery,
+} from "@/lib/crm-client-search";
 import { ACCOUNT_STATUSES } from "../../_lib/constants";
 import { clientBillingOrigin } from "../../_lib/client-origin";
 import { CRM_SURFACES } from "../../_lib/crm-theme";
@@ -62,13 +66,6 @@ interface ClientsTableProps {
   onEdit: (client: Client) => void;
   onDelete: (client: Client) => Promise<void>;
 }
-
-const normalize = (value: string) =>
-  value
-    .normalize("NFD")
-    .replace(/\p{M}/gu, "")
-    .toLowerCase()
-    .trim();
 
 const readError = (error: unknown) => {
   if (error instanceof Error && error.message) return error.message;
@@ -114,9 +111,6 @@ export const ClientsTable = ({
   }, [tickets]);
 
   const filtered = useMemo(() => {
-    const query = normalize(search);
-    const digits = query.replace(/\D/g, "");
-
     return clients.filter((client) => {
       if (accountFilter === NONE && client.account) return false;
       if (accountFilter !== "all" && accountFilter !== NONE && client.account !== accountFilter) {
@@ -132,25 +126,11 @@ export const ClientsTable = ({
       const origin = clientBillingOrigin(client);
       if (originFilter !== "all" && origin !== originFilter) return false;
 
-      if (!query) return true;
-
-      const phoneDigits = `${client.phone || ""} ${client.whatsapp_id || ""}`.replace(/\D/g, "");
-      const haystack = normalize(
-        [
-          client.name,
-          client.phone,
-          client.whatsapp_id,
-          client.cedula,
-          client.plan,
-          client.zone,
-          client.franquicia,
-        ]
-          .filter(Boolean)
-          .join(" "),
-      );
-
-      if (haystack.includes(query)) return true;
-      return digits.length >= 3 && phoneDigits.includes(digits);
+      return clientRecordMatchesQuery(client, search, [
+        client.plan,
+        client.zone,
+        client.franquicia,
+      ]);
     });
   }, [accountFilter, clients, originFilter, search, sucursalFilter]);
 
@@ -203,7 +183,7 @@ export const ClientsTable = ({
                 id="clients-search"
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
-                placeholder="Nombre, teléfono, cédula o zona"
+                placeholder={`${CLIENT_IDENTITY_SEARCH_PLACEHOLDER}, teléfono o zona`}
                 className="pr-9 pl-9"
                 aria-label="Buscar clientes"
               />

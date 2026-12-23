@@ -46,7 +46,9 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { CRM_SURFACES } from "../../_lib/crm-theme";
 import { DEFAULT_INSTALLATION_STATUS_FILTER } from "../../_lib/installation-schema";
+import { clientRecordMatchesQuery } from "@/lib/crm-client-search";
 import { installationClient } from "../../_lib/installation-client";
+import type { Client } from "../../_lib/types";
 import { EmployeePicker } from "../wispro/employee-picker";
 import {
   DEFAULT_TICKET_STATUS_FILTER,
@@ -106,7 +108,11 @@ const InstallationLocationCell = ({
   );
 };
 
-export const InstallationsPanel = () => {
+interface InstallationsPanelProps {
+  clients?: Client[];
+}
+
+export const InstallationsPanel = ({ clients = [] }: InstallationsPanelProps) => {
   const [orders, setOrders] = useState<CrmInstallationOrder[]>([]);
   const [employees, setEmployees] = useState<WisproEmployee[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -140,6 +146,11 @@ export const InstallationsPanel = () => {
   const [priorityFilter, setPriorityFilter] = useState("all");
   const [employeeFilter, setEmployeeFilter] = useState("all");
   const [sortOrder, setSortOrder] = useState<"desc" | "asc">("desc");
+  const clientsById = useMemo(() => {
+    const map = new Map<number, Client>();
+    for (const client of clients) map.set(client.id, client);
+    return map;
+  }, [clients]);
 
   const loadOrders = useCallback(async () => {
     setIsLoading(true);
@@ -303,20 +314,27 @@ export const InstallationsPanel = () => {
           return false;
         }
         if (!query) return true;
-        const haystack = [
-          order.publicId,
-          order.contactName,
-          order.contactPhone,
-          order.contactDocument,
-          order.addressText,
-          order.employeeName,
-          order.title,
-          order.description,
-        ]
-          .filter(Boolean)
-          .join(" ")
-          .toLowerCase();
-        return haystack.includes(query);
+        const linked = order.crmClientId
+          ? clientsById.get(order.crmClientId)
+          : undefined;
+        return clientRecordMatchesQuery(
+          {
+            name: linked?.name || order.contactName,
+            cedula: linked?.cedula || order.contactDocument,
+            nro_contrato: linked?.nro_contrato,
+            sae_abonado_id: linked?.sae_abonado_id,
+            phone: linked?.phone || order.contactPhone,
+            whatsapp_id: linked?.whatsapp_id,
+          },
+          searchQuery,
+          [
+            String(order.publicId),
+            order.addressText,
+            order.employeeName,
+            order.title,
+            order.description,
+          ],
+        );
       })
       .sort((left, right) => {
         const leftTime = left.createdAt
@@ -330,6 +348,7 @@ export const InstallationsPanel = () => {
           : leftTime - rightTime;
       });
   }, [
+    clientsById,
     employeeFilter,
     orders,
     priorityFilter,

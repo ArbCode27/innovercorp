@@ -179,6 +179,14 @@ export const ClientProfileSection = ({
         </ProfileField>
       ) : null}
 
+      {client.nro_contrato ? (
+        <ProfileField label="Número de abonado">
+          <p className={`font-mono text-sm ${CRM_SURFACES.textSecondary}`}>
+            {client.nro_contrato}
+          </p>
+        </ProfileField>
+      ) : null}
+
       <ProfileField label="Teléfono">
         <p className={`font-mono text-sm ${CRM_SURFACES.textSecondary}`}>
           {client.phone || client.whatsapp_id || "—"}

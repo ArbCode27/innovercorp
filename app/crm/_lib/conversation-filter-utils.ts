@@ -1,3 +1,4 @@
+import { clientRecordMatchesQuery } from "@/lib/crm-client-search";
 import type { Client, Conversation, ConversationFilter } from "./types";
 import { hasUnreadMessages } from "./conversation-inbox-utils";
 
@@ -9,25 +10,28 @@ export interface ConversationListFilterParams {
   modeFilter: ConversationFilter;
 }
 
-const normalizeSearchQuery = (searchTerm: string) => searchTerm.trim().toLowerCase();
-
 export const matchesConversationSearch = (
   conversation: Conversation,
   clientsById: Map<number, Client>,
   searchTerm: string,
 ) => {
-  const query = normalizeSearchQuery(searchTerm);
+  const query = searchTerm.trim();
   if (!query) return true;
 
   const client = conversation.client_id
     ? clientsById.get(Number(conversation.client_id))
     : undefined;
-  const name = client?.name || "Número desconocido";
 
-  return (
-    name.toLowerCase().includes(query) ||
-    (client?.phone || "").toLowerCase().includes(query) ||
-    (client?.whatsapp_id || "").toLowerCase().includes(query)
+  return clientRecordMatchesQuery(
+    {
+      name: client?.name || "Número desconocido",
+      cedula: client?.cedula,
+      nro_contrato: client?.nro_contrato,
+      sae_abonado_id: client?.sae_abonado_id,
+      phone: client?.phone,
+      whatsapp_id: client?.whatsapp_id,
+    },
+    query,
   );
 };
 

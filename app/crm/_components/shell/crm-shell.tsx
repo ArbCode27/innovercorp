@@ -258,11 +258,14 @@ export const CrmShell = () => {
             ) : null}
             {activeView === "tickets" ? (
               <TicketsView
+                clients={crm.clients}
                 onOpenClientChat={handleOpenTicketChat}
                 onCasosChanged={refreshOpenCasos}
               />
             ) : null}
-            {activeView === "installations" ? <InstallationsView /> : null}
+            {activeView === "installations" ? (
+              <InstallationsView clients={crm.clients} />
+            ) : null}
             {activeView === "performance" ? <PerformanceView /> : null}
             {activeView === "labels" ? (
               <LabelsView

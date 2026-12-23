@@ -56,7 +56,10 @@ import { collectCasoContextFromMessages } from "@/lib/caso-chat-context";
 import { datetimeLocalToIso, toDatetimeLocalValue } from "@/lib/datetime-local";
 import { buildMapsUrl, parseCoordsFromMapsUrl } from "@/lib/maps-link";
 import type { Message } from "../../_lib/types";
-import { looksLikeDocumentQuery } from "@/lib/wispro-client-search";
+import {
+  CLIENT_IDENTITY_SEARCH_PLACEHOLDER,
+  shouldAutoSelectClientHit,
+} from "@/lib/crm-client-search";
 import { wisproCasoClient } from "../../_lib/wispro-caso-client";
 import { EmployeePicker } from "./employee-picker";
 import { FacadeImageField } from "./facade-image-field";
@@ -337,13 +340,13 @@ export const CrearCasoWisproDialog = ({
     setClientHits([]);
     setClientSearchSettled(false);
     const timer = window.setTimeout(() => {
-      const isDocumentQuery = looksLikeDocumentQuery(clientQuery);
+      const autoSelectHit = shouldAutoSelectClientHit(clientQuery);
       setIsSearchingClients(true);
       void wisproCasoClient
         .searchClients(clientQuery)
         .then((hits) => {
           if (cancelled) return;
-          if (isDocumentQuery && hits.length === 1 && hits[0]) {
+          if (autoSelectHit && hits.length === 1 && hits[0]) {
             void handleSelectClient(hits[0]);
             return;
           }
@@ -426,7 +429,7 @@ export const CrearCasoWisproDialog = ({
     try {
       const parsedValues = createCasoSchema.parse(values);
       if (!parsedValues.clientId) {
-        toast.error("Selecciona un cliente por nombre o cédula");
+        toast.error("Selecciona un cliente por nombre, cédula o número de abonado");
         return;
       }
       const payload = {
@@ -498,7 +501,7 @@ export const CrearCasoWisproDialog = ({
           <DialogDescription className={CRM_SURFACES.textMuted}>
             {conversationId
               ? "Se crea desde este chat. El número del ticket es el que se le pasa al cliente."
-              : "Busca el cliente por nombre o cédula. El número del ticket es el que se le pasa al cliente."}
+              : "Busca el cliente por nombre, cédula o número de abonado. El número del ticket es el que se le pasa al cliente."}
             {clientName ? ` Cliente: ${clientName}.` : ""}
           </DialogDescription>
           </DialogHeader>
@@ -535,7 +538,7 @@ export const CrearCasoWisproDialog = ({
                 </p>
               ) : (
                 <p className={`text-xs ${CRM_SURFACES.textMuted}`}>
-                  Busca el cliente por nombre o cédula y completa título, descripción y categoría.
+                  Busca el cliente por nombre, cédula o número de abonado y completa título, descripción y categoría.
                 </p>
               )}
               {catalogError ? (
@@ -564,7 +567,7 @@ export const CrearCasoWisproDialog = ({
                       setContracts([]);
                     }
                   }}
-                  placeholder="Nombre o cédula"
+                  placeholder={CLIENT_IDENTITY_SEARCH_PLACEHOLDER}
                   autoComplete="off"
                 />
                 {isSearchingClients ? (
@@ -581,6 +584,7 @@ export const CrearCasoWisproDialog = ({
                           <span className={CRM_SURFACES.textPrimary}>{client.name}</span>
                           <span className={`mt-0.5 block text-[11px] ${CRM_SURFACES.textMuted}`}>
                             {[
+                              client.nro_contrato,
                               client.national_identification_number
                                 ? `CI ${client.national_identification_number}`
                                 : null,

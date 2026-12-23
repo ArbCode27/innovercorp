@@ -44,13 +44,14 @@ export const saeLinkService = {
     query: string;
   }): Promise<SaeLinkCandidate[]> {
     const trimmed = input.query.trim();
-    const digits = trimmed.replace(/\D/g, "");
-    if (digits.length < 3) {
-      throw new Error("Ingresa el número de abonado o la cédula, por ejemplo CU001625.");
+    if (trimmed.length < 2) {
+      throw new Error(
+        "Ingresa el número de abonado, la cédula o el nombre, por ejemplo CU001625.",
+      );
     }
     const body: Record<string, string | number> = {
       agent_id: input.agentId,
-      nroContrato: trimmed,
+      query: trimmed,
       limit: 20,
     };
 

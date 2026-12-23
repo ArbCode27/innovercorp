@@ -44,7 +44,7 @@ export const ConversationFilters = ({
           id="crm-conversation-search"
           value={searchTerm}
           onChange={(event) => onSearchChange(event.target.value)}
-          placeholder="Buscar..."
+          placeholder="Nombre, cédula, abonado o teléfono"
           className={`rounded-full pl-9 ${CRM_SURFACES.border}  ${CRM_SURFACES.textPrimary} ${CRM_SURFACES.placeholder}`}
         />
       </div>

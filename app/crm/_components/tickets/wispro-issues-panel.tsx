@@ -56,7 +56,9 @@ import { TicketEditDialog } from "./ticket-edit-dialog";
 import { TicketFinalizeDialog } from "./ticket-finalize-dialog";
 import { PriorityBadge } from "./priority-badge";
 import { wisproCasoClient } from "../../_lib/wispro-caso-client";
+import { clientRecordMatchesQuery } from "@/lib/crm-client-search";
 import type { CrmWisproCaso, WisproEmployee } from "@/lib/wispro-types";
+import type { Client } from "../../_lib/types";
 import { resolveMapsUrl } from "@/lib/maps-link";
 import { formatCrmDate } from "../../_lib/formatters";
 
@@ -111,11 +113,13 @@ const TicketLocationCell = ({ caso }: { caso: CrmWisproCaso }) => {
 };
 
 interface WisproIssuesPanelProps {
+  clients?: Client[];
   onOpenClientChat?: (caso: CrmWisproCaso) => void;
   onCasosChanged?: () => void;
 }
 
 export const WisproIssuesPanel = ({
+  clients = [],
   onOpenClientChat,
   onCasosChanged,
 }: WisproIssuesPanelProps) => {
@@ -148,6 +152,11 @@ export const WisproIssuesPanel = ({
   const [priorityFilter, setPriorityFilter] = useState("all");
   const [employeeFilter, setEmployeeFilter] = useState("all");
   const [sortOrder, setSortOrder] = useState<"desc" | "asc">("desc");
+  const clientsById = useMemo(() => {
+    const map = new Map<number, Client>();
+    for (const client of clients) map.set(client.id, client);
+    return map;
+  }, [clients]);
 
   const loadCasos = useCallback(async () => {
     setIsLoading(true);
@@ -305,23 +314,28 @@ export const WisproIssuesPanel = ({
     return casos
       .filter((caso) => {
         if (searchQuery.trim()) {
-          const q = searchQuery.toLowerCase().trim();
+          const linked = caso.crmClientId
+            ? clientsById.get(caso.crmClientId)
+            : undefined;
           const publicId = caso.wisproPublicId != null ? `#${caso.wisproPublicId}` : "";
-          const clientName = caso.clientName?.toLowerCase() || "";
-          const clientPhone = caso.clientPhone?.toLowerCase() || "";
-          const title = caso.title?.toLowerCase() || "";
-          const category = casoCategoryLabel(caso).toLowerCase();
-          const employeeName = caso.employeeName?.toLowerCase() || "";
-          const address = caso.addressText?.toLowerCase() || "";
-
-          const matches =
-            publicId.includes(q) ||
-            clientName.includes(q) ||
-            clientPhone.includes(q) ||
-            title.includes(q) ||
-            category.includes(q) ||
-            employeeName.includes(q) ||
-            address.includes(q);
+          const matches = clientRecordMatchesQuery(
+            {
+              name: linked?.name || caso.clientName,
+              cedula: linked?.cedula,
+              nro_contrato: linked?.nro_contrato,
+              sae_abonado_id: linked?.sae_abonado_id,
+              phone: linked?.phone || caso.clientPhone,
+              whatsapp_id: linked?.whatsapp_id,
+            },
+            searchQuery,
+            [
+              publicId,
+              caso.title,
+              casoCategoryLabel(caso),
+              caso.employeeName,
+              caso.addressText,
+            ],
+          );
 
           if (!matches) return false;
         }
@@ -349,7 +363,7 @@ export const WisproIssuesPanel = ({
         const timeB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
         return sortOrder === "desc" ? timeB - timeA : timeA - timeB;
       });
-  }, [casos, searchQuery, statusFilter, priorityFilter, employeeFilter, sortOrder]);
+  }, [casos, clientsById, searchQuery, statusFilter, priorityFilter, employeeFilter, sortOrder]);
 
   // Limpieza de IDs seleccionados si dejan de existir en la lista
   useEffect(() => {
