@@ -826,15 +826,25 @@ export const advanceOnuLinkRun = async (input: {
 export const retryMissingOnuLinks = async (input: {
   supabase: SupabaseClient;
   organizationId: string;
+  clientIds?: number[];
 }) => {
-  const { error, count } = await input.supabase
+  let query = input.supabase
     .from("smartolt_onu_link_items")
     .update(
       { status: "pendiente", message: null, updated_at: new Date().toISOString() },
       { count: "exact" },
     )
-    .eq("organization_id", input.organizationId)
-    .eq("status", "no_encontrado");
+    .eq("organization_id", input.organizationId);
+
+  if (input.clientIds?.length) {
+    query = query
+      .in("client_id", input.clientIds)
+      .in("status", ["no_encontrado", "conflicto"]);
+  } else {
+    query = query.eq("status", "no_encontrado");
+  }
+
+  const { error, count } = await query;
   if (error) throw new Error(error.message);
   return {
     reset: count || 0,

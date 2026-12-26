@@ -10,7 +10,13 @@ import type {
   CrmPaymentStatus,
   CrmPaymentStatusCounts,
 } from "../../_lib/payments";
-import { formatPaymentField, normalizeReceptorBank } from "../../_lib/payments";
+import {
+  canRejectPayment,
+  formatPaymentField,
+  isPaymentReadyForApproval,
+  isPaymentReadyForManualApproval,
+  normalizeReceptorBank,
+} from "../../_lib/payments";
 import { roundMoney } from "../../_lib/payment-amount-compare";
 import type { Agent, Client } from "../../_lib/types";
 import { Button } from "@/components/ui/button";
@@ -23,6 +29,17 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { LoadingState } from "../shared/loading-state";
+import { BulkActionsBar } from "../shared/bulk-actions-bar";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { PaymentsBankCards } from "./payments-bank-cards";
 import { PaymentsExportDialog } from "./payments-export-dialog";
 import {
@@ -137,6 +154,10 @@ export const PaymentsView = ({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [isStatementOpen, setIsStatementOpen] = useState(false);
   const [isReconciling, setIsReconciling] = useState(false);
+  const [isBulkProcessing, setIsBulkProcessing] = useState(false);
+  const [bulkConfirm, setBulkConfirm] = useState<
+    "approve" | "approve_manual" | "reject" | null
+  >(null);
   const [progressOpen, setProgressOpen] = useState(false);
   const [progressRunning, setProgressRunning] = useState(false);
   const [progressItems, setProgressItems] = useState<ReconcileProgressItem[]>([]);
@@ -823,6 +844,110 @@ export const PaymentsView = ({
     });
   };
 
+  const selectedPayments = payments.filter((payment) =>
+    selectedIds.includes(payment.id),
+  );
+
+  const handleBulkReview = async (
+    action: "approve" | "approve_manual" | "reject",
+  ) => {
+    if (!currentAgent?.id || isBulkProcessing || isReconciling) return;
+
+    const targets = selectedPayments.filter((payment) => {
+      if (action === "reject") return canRejectPayment(payment);
+      if (action === "approve_manual") {
+        return isPaymentReadyForManualApproval(payment);
+      }
+      return isPaymentReadyForApproval(payment);
+    });
+
+    if (!targets.length) {
+      toast.error("Ningún pago seleccionado admite esta acción");
+      setBulkConfirm(null);
+      return;
+    }
+
+    setIsBulkProcessing(true);
+    let succeeded = 0;
+    let failed = 0;
+    let skipped = selectedPayments.length - targets.length;
+
+    try {
+      for (const payment of targets) {
+        try {
+          if (action !== "approve") {
+            const ok = await handlePaymentAction(payment.id, action, {
+              quiet: true,
+            });
+            if (ok) succeeded += 1;
+            else failed += 1;
+            continue;
+          }
+
+          const snapshot = readSaePaymentSnapshot(payment.receipt_metadata);
+          const alreadyConciliated =
+            Boolean(snapshot.conciliado_at) &&
+            !isFalseAlreadyRegisteredConciliado(payment.receipt_metadata);
+
+          if (alreadyConciliated || snapshot.registro_at) {
+            const ok = await handlePaymentAction(payment.id, "approve", {
+              quiet: true,
+            });
+            if (ok) succeeded += 1;
+            else failed += 1;
+            continue;
+          }
+
+          if (!snapshot.id_cuba) {
+            skipped += 1;
+            continue;
+          }
+
+          const reconciled = await postSaeReconcile({
+            paymentId: payment.id,
+            agentId: currentAgent.id,
+            idCuba: snapshot.id_cuba,
+          });
+          handleSaePaymentUpdated(reconciled.payment);
+          const ok = await handlePaymentAction(payment.id, "approve", {
+            quiet: true,
+          });
+          if (ok) succeeded += 1;
+          else failed += 1;
+        } catch {
+          failed += 1;
+        }
+      }
+    } finally {
+      setIsBulkProcessing(false);
+      setBulkConfirm(null);
+      setSelectedIds([]);
+      void refreshExpiredPromiseCount();
+    }
+
+    if (succeeded) {
+      toast.success(
+        succeeded === 1
+          ? "1 pago actualizado"
+          : `${succeeded} pagos actualizados`,
+      );
+    }
+    if (skipped) {
+      toast.message(
+        skipped === 1
+          ? "1 pago se omitió porque no admite esta acción o le falta cuenta SAE"
+          : `${skipped} pagos se omitieron porque no admiten esta acción o les falta cuenta SAE`,
+      );
+    }
+    if (failed) {
+      toast.error(
+        failed === 1
+          ? "No se pudo actualizar 1 pago"
+          : `No se pudieron actualizar ${failed} pagos`,
+      );
+    }
+  };
+
   const handleReconcileSelected = () => {
     const jobs = payments
       .filter((payment) => selectedIds.includes(payment.id) && isPaymentReadyToReconcile(payment))
@@ -991,29 +1116,44 @@ export const PaymentsView = ({
           </p>
         ) : null}
 
-        {selectedIds.length > 0 ? (
-          <div className="flex flex-col gap-2 rounded-2xl border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
-            <p className={`text-sm ${CRM_SURFACES.textPrimary}`}>
-              {selectedIds.length} {selectedIds.length === 1 ? "pago seleccionado" : "pagos seleccionados"}
-            </p>
-            <div className="flex gap-2">
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={() => setSelectedIds([])}
-                disabled={isReconciling}>
-                Limpiar
-              </Button>
-              <Button
-                type="button"
-                disabled={isReconciling}
-                onClick={handleReconcileSelected}
-                aria-label={`Conciliar ${selectedIds.length} pagos seleccionados`}>
-                Conciliar {selectedIds.length}
-              </Button>
-            </div>
-          </div>
-        ) : null}
+        <BulkActionsBar
+          selectedCount={selectedIds.length}
+          noun={selectedIds.length === 1 ? "pago seleccionado" : "pagos seleccionados"}
+          disabled={isReconciling || isBulkProcessing}
+          onClear={() => setSelectedIds([])}>
+          <Button
+            type="button"
+            size="sm"
+            variant="success"
+            disabled={isReconciling || isBulkProcessing}
+            onClick={() => setBulkConfirm("approve")}>
+            Aprobar seleccionados
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={isReconciling || isBulkProcessing}
+            onClick={() => setBulkConfirm("approve_manual")}>
+            Aprobar manual
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="destructive"
+            disabled={isReconciling || isBulkProcessing}
+            onClick={() => setBulkConfirm("reject")}>
+            Rechazar seleccionados
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            disabled={isReconciling || isBulkProcessing}
+            onClick={handleReconcileSelected}
+            aria-label={`Conciliar ${selectedIds.length} pagos seleccionados`}>
+            Conciliar {selectedIds.length}
+          </Button>
+        </BulkActionsBar>
 
         {isLoading ? (
           <LoadingState label="Cargando pagos..." />
@@ -1121,6 +1261,48 @@ export const PaymentsView = ({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <AlertDialog
+        open={bulkConfirm !== null}
+        onOpenChange={(open) => {
+          if (!open && !isBulkProcessing) setBulkConfirm(null);
+        }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {bulkConfirm === "reject"
+                ? "Rechazar pagos seleccionados"
+                : bulkConfirm === "approve_manual"
+                  ? "Aprobar pagos manualmente"
+                  : "Aprobar y conciliar pagos"}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {bulkConfirm === "reject"
+                ? `Se rechazarán los pagos seleccionados que aún se puedan revisar.`
+                : bulkConfirm === "approve_manual"
+                  ? `Se aprobarán en el CRM los pagos seleccionados con monto válido. No se concilian en SAE.`
+                  : `Se conciliarán y aprobarán los pagos seleccionados que tengan cuenta SAE. Los que no tengan cuenta se omitirán.`}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={isBulkProcessing}>Cancelar</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={isBulkProcessing || !bulkConfirm}
+              className={
+                bulkConfirm === "reject"
+                  ? "bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                  : undefined
+              }
+              onClick={(event) => {
+                event.preventDefault();
+                if (!bulkConfirm) return;
+                void handleBulkReview(bulkConfirm);
+              }}>
+              {isBulkProcessing ? "Procesando…" : "Confirmar"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <EditPaymentDialog
         open={editingPayment !== null}

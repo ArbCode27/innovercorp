@@ -16,6 +16,9 @@ interface ClientsViewProps {
   onCreateClient: (input: CreateClientInput) => Promise<void>;
   onUpdateClient: (clientId: number, input: UpdateClientInput) => Promise<void>;
   onDeleteClient: (client: Client) => Promise<void>;
+  onBulkDeleteClients: (
+    clients: Client[],
+  ) => Promise<{ succeeded: number; failed: number; succeededIds: number[] }>;
 }
 
 export const ClientsView = ({
@@ -24,6 +27,7 @@ export const ClientsView = ({
   onCreateClient,
   onUpdateClient,
   onDeleteClient,
+  onBulkDeleteClients,
 }: ClientsViewProps) => {
   const [isCreating, setIsCreating] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -53,6 +57,17 @@ export const ClientsView = ({
     if (editingId === client.id) setEditingId(null);
   };
 
+  const handleBulkDelete = async (selected: Client[]) => {
+    const result = await onBulkDeleteClients(selected);
+    if (viewingId && result.succeededIds.includes(viewingId)) {
+      setViewingId(null);
+    }
+    if (editingId && result.succeededIds.includes(editingId)) {
+      setEditingId(null);
+    }
+    return result;
+  };
+
   return (
     <div className="crm-scrollbar min-h-0 flex-1 overflow-y-auto p-4 md:p-6">
       <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -79,6 +94,7 @@ export const ClientsView = ({
           onView={(client) => setViewingId(client.id)}
           onEdit={handleEdit}
           onDelete={handleDelete}
+          onBulkDelete={handleBulkDelete}
         />
       </div>
       <ClientDetailDialog

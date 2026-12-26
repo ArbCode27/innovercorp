@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import { Card } from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
   Table,
   TableBody,
@@ -47,9 +46,12 @@ import {
   XCircle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { isPaymentReadyToReconcile } from "../../_lib/reconcile-payment";
 import { SaePaymentActions } from "./sae-payment-actions";
 import { ClientOriginBadge } from "../shared/client-origin-badge";
+import {
+  headerSelectState,
+  TableSelectCheckbox,
+} from "../shared/table-select-checkbox";
 import type { Client } from "../../_lib/types";
 
 interface PaymentsTableProps {
@@ -114,17 +116,11 @@ export const PaymentsTable = ({
     onApproveManual(paymentId);
   };
 
-  const eligibleIds = payments
-    .filter(isPaymentReadyToReconcile)
-    .map((payment) => payment.id);
-  const selectedOnPage = eligibleIds.filter((id) => selectedIds.includes(id));
-  const allEligibleSelected =
-    eligibleIds.length > 0 && selectedOnPage.length === eligibleIds.length;
-  const pageSelection = allEligibleSelected
-    ? true
-    : selectedOnPage.length > 0
-      ? "indeterminate"
-      : false;
+  const pageIds = payments.map((payment) => payment.id);
+  const selectedOnPage = pageIds.filter((id) => selectedIds.includes(id));
+  const allSelected = pageIds.length > 0 && selectedOnPage.length === pageIds.length;
+  const someSelected = selectedOnPage.length > 0;
+  const pageSelection = headerSelectState(allSelected, someSelected && !allSelected);
 
   if (!payments.length) {
     return (
@@ -145,13 +141,13 @@ export const PaymentsTable = ({
           <TableHeader>
             <TableRow className={`${CRM_SURFACES.border} hover:bg-transparent`}>
               <TableHead className="w-10">
-                <Checkbox
+                <TableSelectCheckbox
                   checked={pageSelection}
-                  disabled={!eligibleIds.length || !onTogglePage}
-                  onCheckedChange={(checked) =>
-                    onTogglePage?.(eligibleIds, checked === true)
+                  disabled={!pageIds.length || !onTogglePage}
+                  onCheckedChange={() =>
+                    onTogglePage?.(pageIds, !(allSelected && pageIds.length > 0))
                   }
-                  aria-label="Seleccionar pagos registrados de esta página"
+                  label="Seleccionar todos los pagos de esta página"
                 />
               </TableHead>
               <TableHead className={CRM_SURFACES.textMuted}>Fecha</TableHead>
@@ -193,7 +189,6 @@ export const PaymentsTable = ({
               );
               const planLabel = formatPlanAmountLabel(payment.plan_amount);
               const approvedAt = getPaymentApprovedAt(payment);
-              const canReconcile = isPaymentReadyToReconcile(payment);
               const isSelected = selectedIds.includes(payment.id);
 
               return (
@@ -203,17 +198,13 @@ export const PaymentsTable = ({
                     isSelected ? "bg-emerald-500/5" : ""
                   }`}>
                   <TableCell>
-                    <Checkbox
+                    <TableSelectCheckbox
                       checked={isSelected}
-                      disabled={!canReconcile || !onTogglePayment}
-                      onCheckedChange={(checked) =>
-                        onTogglePayment?.(payment.id, checked === true)
+                      disabled={!onTogglePayment}
+                      onCheckedChange={() =>
+                        onTogglePayment?.(payment.id, !isSelected)
                       }
-                      aria-label={
-                        canReconcile
-                          ? `Seleccionar pago de ${clientName} para conciliar`
-                          : `El pago de ${clientName} no está listo para conciliar`
-                      }
+                      label={`Seleccionar pago de ${clientName}`}
                     />
                   </TableCell>
                   <TableCell>

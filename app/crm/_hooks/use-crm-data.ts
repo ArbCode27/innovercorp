@@ -1437,6 +1437,44 @@ export const useCrmData = (agent: Agent | null) => {
     toast.success(`${client.name} eliminado`);
   };
 
+  const bulkDeleteClients = async (clients: Client[]) => {
+    const succeededIds: number[] = [];
+    let failed = 0;
+
+    for (const client of clients) {
+      try {
+        await crmService.deleteClient(client.id);
+        succeededIds.push(client.id);
+      } catch {
+        failed += 1;
+      }
+    }
+
+    if (succeededIds.length) {
+      const removed = new Set(succeededIds);
+      setData((current) => ({
+        ...current,
+        clients: current.clients.filter((item) => !removed.has(item.id)),
+        tickets: current.tickets.filter((ticket) => !removed.has(ticket.client_id)),
+      }));
+      toast.success(
+        succeededIds.length === 1
+          ? "1 cliente eliminado"
+          : `${succeededIds.length} clientes eliminados`,
+      );
+    }
+
+    if (failed) {
+      toast.error(
+        failed === 1
+          ? "No se pudo eliminar 1 cliente porque tiene registros asociados"
+          : `No se pudieron eliminar ${failed} clientes porque tienen registros asociados`,
+      );
+    }
+
+    return { succeeded: succeededIds.length, failed, succeededIds };
+  };
+
   const associateSaeToConversation = async (candidate: SaeLinkCandidate) => {
     if (!selectedConversation || !agent?.id) return;
 
@@ -1684,6 +1722,7 @@ export const useCrmData = (agent: Agent | null) => {
     createClient,
     updateClient,
     deleteClient,
+    bulkDeleteClients,
     associateSaeToConversation,
     unlinkSaeFromClient,
     createTicket,

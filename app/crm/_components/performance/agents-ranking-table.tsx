@@ -1,6 +1,8 @@
 "use client";
 
-import { AlertCircle, HelpCircle, Info, Star, Trophy } from "lucide-react";
+import { useMemo } from "react";
+import { AlertCircle, Download, HelpCircle, Info, Star } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import {
   Table,
   TableBody,
@@ -18,6 +20,13 @@ import {
 } from "@/components/ui/tooltip";
 import { AvatarInitials } from "../shared/avatar-initials";
 import { CRM_SURFACES } from "../../_lib/crm-theme";
+import { downloadCsv } from "../../_lib/csv-export";
+import { useTableSelection } from "../../_hooks/use-table-selection";
+import { BulkActionsBar } from "../shared/bulk-actions-bar";
+import {
+  headerSelectState,
+  TableSelectCheckbox,
+} from "../shared/table-select-checkbox";
 import {
   formatDurationMinutes,
   formatNumber,
@@ -81,7 +90,40 @@ const getProgressBarColor = (rank: number) => {
   return "bg-sky-500/80";
 };
 
+const exportAgents = (rows: AgentPerformanceMetric[]) => {
+  downloadCsv(
+    "ranking-asesores.csv",
+    [
+      "Rank",
+      "Asesor",
+      "Correo",
+      "Casos resueltos",
+      "FCR",
+      "Satisfacción",
+      "Duración promedio (min)",
+      "Puntaje",
+    ],
+    rows.map((agent) => [
+      agent.rank,
+      agent.name,
+      agent.email,
+      agent.resolvedCases,
+      agent.fcrRate,
+      agent.satisfactionRating,
+      agent.avgDurationMinutes,
+      agent.score,
+    ]),
+  );
+};
+
 export const AgentsRankingTable = ({ agents }: AgentsRankingTableProps) => {
+  const agentIds = useMemo(() => agents.map((agent) => agent.agentId), [agents]);
+  const selection = useTableSelection(agentIds);
+  const selectedAgents = useMemo(
+    () => agents.filter((agent) => selection.selectedIds.includes(agent.agentId)),
+    [agents, selection.selectedIds],
+  );
+
   if (!agents.length) {
     return (
       <Card className="p-8 text-center text-muted-foreground">
@@ -91,11 +133,36 @@ export const AgentsRankingTable = ({ agents }: AgentsRankingTableProps) => {
   }
 
   return (
+    <div className="space-y-3">
+      <BulkActionsBar
+        selectedCount={selection.selectedIds.length}
+        noun={
+          selection.selectedIds.length === 1
+            ? "asesor seleccionado"
+            : "asesores seleccionados"
+        }
+        onClear={selection.clear}>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => exportAgents(selectedAgents)}>
+          <Download className="size-3.5" aria-hidden="true" />
+          Exportar seleccionados
+        </Button>
+      </BulkActionsBar>
     <Card className="overflow-hidden py-0">
       <div className="overflow-x-auto">
         <Table className="min-w-[840px]">
           <TableHeader>
             <TableRow className={`${CRM_SURFACES.border} hover:bg-transparent`}>
+              <TableHead className="w-10">
+                <TableSelectCheckbox
+                  checked={headerSelectState(selection.allSelected, selection.someSelected)}
+                  onCheckedChange={selection.toggleAll}
+                  label="Seleccionar todos los asesores"
+                />
+              </TableHead>
               <TableHead className="w-16 text-center">
                 <div className="inline-flex items-center justify-center gap-1">
                   <span>Rank</span>
@@ -199,6 +266,7 @@ export const AgentsRankingTable = ({ agents }: AgentsRankingTableProps) => {
                   </Tooltip>
                 </div>
               </TableHead>
+              <TableHead className={`text-right ${CRM_SURFACES.textMuted}`}>Acciones</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -206,10 +274,12 @@ export const AgentsRankingTable = ({ agents }: AgentsRankingTableProps) => {
               const hasCases = agent.resolvedCases > 0;
               const durationInfo = formatDurationMinutes(agent.avgDurationMinutes);
               const isEligible = agent.isEligibleForPodium ?? hasCases;
+              const isSelected = selection.isSelected(agent.agentId);
 
               return (
                 <TableRow
                   key={agent.agentId}
+                  data-state={isSelected ? "selected" : undefined}
                   className={`${CRM_SURFACES.border} transition-colors ${
                     !hasCases
                       ? "opacity-50 hover:opacity-75 bg-muted/5"
@@ -217,6 +287,13 @@ export const AgentsRankingTable = ({ agents }: AgentsRankingTableProps) => {
                         ? "bg-amber-500/5 font-medium hover:bg-amber-500/10"
                         : CRM_SURFACES.hover
                   }`}>
+                  <TableCell>
+                    <TableSelectCheckbox
+                      checked={isSelected}
+                      onCheckedChange={() => selection.toggle(agent.agentId)}
+                      label={`Seleccionar ${agent.name}`}
+                    />
+                  </TableCell>
                   <TableCell className="text-center font-medium">
                     {renderRankBadge(agent.rank, hasCases)}
                   </TableCell>
@@ -351,6 +428,17 @@ export const AgentsRankingTable = ({ agents }: AgentsRankingTableProps) => {
                       <span className="text-xs text-muted-foreground/70 font-mono">0 pts</span>
                     )}
                   </TableCell>
+                  <TableCell className="text-right">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      aria-label={`Exportar métricas de ${agent.name}`}
+                      onClick={() => exportAgents([agent])}>
+                      <Download className="size-3.5" aria-hidden="true" />
+                      Exportar
+                    </Button>
+                  </TableCell>
                 </TableRow>
               );
             })}
@@ -358,5 +446,6 @@ export const AgentsRankingTable = ({ agents }: AgentsRankingTableProps) => {
         </Table>
       </div>
     </Card>
+    </div>
   );
 };

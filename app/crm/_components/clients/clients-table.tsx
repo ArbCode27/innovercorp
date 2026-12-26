@@ -48,9 +48,15 @@ import { ACCOUNT_STATUSES } from "../../_lib/constants";
 import { clientBillingOrigin } from "../../_lib/client-origin";
 import { CRM_SURFACES } from "../../_lib/crm-theme";
 import type { Client, ClientAccountStatus, Ticket } from "../../_lib/types";
+import { useTableSelection } from "../../_hooks/use-table-selection";
 import { AvatarInitials } from "../shared/avatar-initials";
+import { BulkActionsBar } from "../shared/bulk-actions-bar";
 import { ClientOriginBadge } from "../shared/client-origin-badge";
 import { StatusBadge } from "../shared/status-badge";
+import {
+  headerSelectState,
+  TableSelectCheckbox,
+} from "../shared/table-select-checkbox";
 import { AccountStatusBadge } from "./account-status-badge";
 
 const PAGE_SIZES = [15, 25, 50, 100] as const;
@@ -65,6 +71,9 @@ interface ClientsTableProps {
   onView: (client: Client) => void;
   onEdit: (client: Client) => void;
   onDelete: (client: Client) => Promise<void>;
+  onBulkDelete: (
+    clients: Client[],
+  ) => Promise<{ succeeded: number; failed: number; succeededIds: number[] }>;
 }
 
 const readError = (error: unknown) => {
@@ -82,6 +91,7 @@ export const ClientsTable = ({
   onView,
   onEdit,
   onDelete,
+  onBulkDelete,
 }: ClientsTableProps) => {
   const [search, setSearch] = useState("");
   const [accountFilter, setAccountFilter] = useState<AccountFilter>("all");
@@ -91,6 +101,8 @@ export const ClientsTable = ({
   const [pageSize, setPageSize] = useState<(typeof PAGE_SIZES)[number]>(25);
   const [pendingDelete, setPendingDelete] = useState<Client | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [isBulkDeleteOpen, setIsBulkDeleteOpen] = useState(false);
+  const [isBulkDeleting, setIsBulkDeleting] = useState(false);
 
   const sucursales = useMemo(() => {
     const names = new Set<string>();
@@ -134,14 +146,21 @@ export const ClientsTable = ({
     });
   }, [accountFilter, clients, originFilter, search, sucursalFilter]);
 
-  useEffect(() => {
-    setPage(1);
-  }, [search, accountFilter, sucursalFilter, originFilter, pageSize]);
-
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const currentPage = Math.min(page, totalPages);
   const pageStart = (currentPage - 1) * pageSize;
   const pageRows = filtered.slice(pageStart, pageStart + pageSize);
+  const pageClientIds = useMemo(() => pageRows.map((client) => client.id), [pageRows]);
+  const selection = useTableSelection(pageClientIds);
+  const selectedClients = useMemo(
+    () => clients.filter((client) => selection.selectedIds.includes(client.id)),
+    [clients, selection.selectedIds],
+  );
+
+  useEffect(() => {
+    setPage(1);
+    selection.clear();
+  }, [search, accountFilter, sucursalFilter, originFilter, pageSize]);
   const rangeFrom = filtered.length === 0 ? 0 : pageStart + 1;
   const rangeTo = Math.min(pageStart + pageSize, filtered.length);
   const hasFilters = Boolean(
@@ -160,11 +179,26 @@ export const ClientsTable = ({
     setIsDeleting(true);
     try {
       await onDelete(pendingDelete);
+      selection.removeIds([pendingDelete.id]);
       setPendingDelete(null);
     } catch (error) {
       toast.error(readError(error));
     } finally {
       setIsDeleting(false);
+    }
+  };
+
+  const handleConfirmBulkDelete = async () => {
+    if (!selectedClients.length) return;
+    setIsBulkDeleting(true);
+    try {
+      const result = await onBulkDelete(selectedClients);
+      if (result.succeeded) selection.clear();
+      setIsBulkDeleteOpen(false);
+    } catch (error) {
+      toast.error(readError(error));
+    } finally {
+      setIsBulkDeleting(false);
     }
   };
 
@@ -266,11 +300,39 @@ export const ClientsTable = ({
         </div>
       </div>
 
+      <BulkActionsBar
+        selectedCount={selection.selectedIds.length}
+        noun={
+          selection.selectedIds.length === 1
+            ? "cliente seleccionado"
+            : "clientes seleccionados"
+        }
+        disabled={isBulkDeleting}
+        onClear={selection.clear}>
+        <Button
+          type="button"
+          size="sm"
+          variant="destructive"
+          disabled={isBulkDeleting}
+          onClick={() => setIsBulkDeleteOpen(true)}>
+          <Trash2 className="size-3.5" aria-hidden="true" />
+          Eliminar seleccionados
+        </Button>
+      </BulkActionsBar>
+
       <Card className="overflow-hidden py-0">
         <Table className="min-w-[1080px]">
           <caption className="sr-only">Listado de clientes</caption>
           <TableHeader>
             <TableRow className={`${CRM_SURFACES.border} hover:bg-transparent`}>
+              <TableHead className="w-10">
+                <TableSelectCheckbox
+                  checked={headerSelectState(selection.allSelected, selection.someSelected)}
+                  onCheckedChange={selection.toggleAll}
+                  disabled={!pageRows.length}
+                  label="Seleccionar todos los clientes de esta página"
+                />
+              </TableHead>
               <TableHead className={CRM_SURFACES.textMuted}>Cliente</TableHead>
               <TableHead className={CRM_SURFACES.textMuted}>Origen</TableHead>
               <TableHead className={CRM_SURFACES.textMuted}>Teléfono</TableHead>
@@ -287,9 +349,22 @@ export const ClientsTable = ({
               pageRows.map((client) => {
                 const openTickets = openTicketsByClient.get(client.id) || 0;
                 const sucursal = client.franquicia?.trim();
+                const isSelected = selection.isSelected(client.id);
 
                 return (
-                  <TableRow key={client.id} className={`${CRM_SURFACES.border} ${CRM_SURFACES.hover}`}>
+                  <TableRow
+                    key={client.id}
+                    data-state={isSelected ? "selected" : undefined}
+                    className={`${CRM_SURFACES.border} ${CRM_SURFACES.hover} ${
+                      isSelected ? "bg-crm-accent/10 dark:bg-crm-accent/15" : ""
+                    }`}>
+                    <TableCell>
+                      <TableSelectCheckbox
+                        checked={isSelected}
+                        onCheckedChange={() => selection.toggle(client.id)}
+                        label={`Seleccionar ${client.name}`}
+                      />
+                    </TableCell>
                     <TableCell>
                       <div className="flex items-center gap-2">
                         <AvatarInitials
@@ -367,7 +442,7 @@ export const ClientsTable = ({
               })
             ) : (
               <TableRow className={CRM_SURFACES.border}>
-                <TableCell colSpan={9} className={`h-24 text-center ${CRM_SURFACES.textMuted}`}>
+                <TableCell colSpan={10} className={`h-24 text-center ${CRM_SURFACES.textMuted}`}>
                   {clients.length
                     ? "Ningún cliente coincide con la búsqueda o los filtros."
                     : "Sin clientes aún."}
@@ -446,6 +521,38 @@ export const ClientsTable = ({
                 void handleConfirmDelete();
               }}>
               {isDeleting ? "Eliminando…" : "Eliminar"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={isBulkDeleteOpen}
+        onOpenChange={(open) => {
+          if (!open && !isBulkDeleting) setIsBulkDeleteOpen(false);
+        }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Eliminar {selectedClients.length}{" "}
+              {selectedClients.length === 1 ? "cliente" : "clientes"}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              Se eliminarán los clientes seleccionados de la base de suscriptores.
+              Esta acción no se puede deshacer. Los que tengan conversaciones, pagos
+              u otros registros asociados se conservarán.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={isBulkDeleting}>Cancelar</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              disabled={isBulkDeleting}
+              onClick={(event) => {
+                event.preventDefault();
+                void handleConfirmBulkDelete();
+              }}>
+              {isBulkDeleting ? "Eliminando…" : "Eliminar seleccionados"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -10,6 +10,7 @@ const advanceSchema = z.object({
   agent_id: z.coerce.number().int().positive().optional(),
   action: z.enum(["advance", "retry_missing"]).default("advance"),
   runId: z.string().uuid().nullable().optional(),
+  client_ids: z.array(z.coerce.number().int().positive()).max(200).optional(),
 });
 
 export const GET = async (request: NextRequest) => {
@@ -60,6 +61,7 @@ export const POST = async (request: NextRequest) => {
       const result = await retryMissingOnuLinks({
         supabase: session.supabase,
         organizationId: session.organizationId,
+        clientIds: parsed.data.client_ids,
       });
       return NextResponse.json({ ok: true, ...result });
     }

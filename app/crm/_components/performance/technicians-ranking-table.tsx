@@ -1,6 +1,8 @@
 "use client";
 
-import { AlertCircle, HelpCircle, Info, Wrench } from "lucide-react";
+import { useMemo } from "react";
+import { AlertCircle, Download, HelpCircle, Info } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import {
   Table,
   TableBody,
@@ -17,6 +19,13 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { CRM_SURFACES } from "../../_lib/crm-theme";
+import { downloadCsv } from "../../_lib/csv-export";
+import { useTableSelection } from "../../_hooks/use-table-selection";
+import { BulkActionsBar } from "../shared/bulk-actions-bar";
+import {
+  headerSelectState,
+  TableSelectCheckbox,
+} from "../shared/table-select-checkbox";
 import {
   formatDurationHours,
   formatNumber,
@@ -80,9 +89,49 @@ const getProgressBarColor = (rank: number) => {
   return "bg-sky-500/80";
 };
 
+const exportTechnicians = (rows: TechnicianPerformanceMetric[]) => {
+  downloadCsv(
+    "ranking-tecnicos.csv",
+    [
+      "Rank",
+      "Técnico",
+      "ID",
+      "Asignados",
+      "Resueltos",
+      "Pendientes",
+      "Tasa de resolución",
+      "Puntualidad",
+      "Tiempo promedio (h)",
+      "Puntaje",
+    ],
+    rows.map((tech) => [
+      tech.rank,
+      tech.name,
+      tech.employeeId,
+      tech.totalAssigned,
+      tech.resolvedCount,
+      tech.pendingCount,
+      tech.resolutionRate,
+      tech.punctualityRate,
+      tech.avgResolutionHours,
+      tech.score,
+    ]),
+  );
+};
+
 export const TechniciansRankingTable = ({
   technicians,
 }: TechniciansRankingTableProps) => {
+  const technicianIds = useMemo(
+    () => technicians.map((tech) => tech.employeeId),
+    [technicians],
+  );
+  const selection = useTableSelection(technicianIds);
+  const selectedTechnicians = useMemo(
+    () => technicians.filter((tech) => selection.selectedIds.includes(tech.employeeId)),
+    [selection.selectedIds, technicians],
+  );
+
   if (!technicians.length) {
     return (
       <Card className="p-8 text-center text-muted-foreground">
@@ -92,11 +141,36 @@ export const TechniciansRankingTable = ({
   }
 
   return (
+    <div className="space-y-3">
+      <BulkActionsBar
+        selectedCount={selection.selectedIds.length}
+        noun={
+          selection.selectedIds.length === 1
+            ? "técnico seleccionado"
+            : "técnicos seleccionados"
+        }
+        onClear={selection.clear}>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => exportTechnicians(selectedTechnicians)}>
+          <Download className="size-3.5" aria-hidden="true" />
+          Exportar seleccionados
+        </Button>
+      </BulkActionsBar>
     <Card className="overflow-hidden py-0">
       <div className="overflow-x-auto">
         <Table className="min-w-[900px]">
           <TableHeader>
             <TableRow className={`${CRM_SURFACES.border} hover:bg-transparent`}>
+              <TableHead className="w-10">
+                <TableSelectCheckbox
+                  checked={headerSelectState(selection.allSelected, selection.someSelected)}
+                  onCheckedChange={selection.toggleAll}
+                  label="Seleccionar todos los técnicos"
+                />
+              </TableHead>
               <TableHead className="w-16 text-center">
                 <div className="inline-flex items-center justify-center gap-1">
                   <span>Rank</span>
@@ -228,6 +302,7 @@ export const TechniciansRankingTable = ({
                   </Tooltip>
                 </div>
               </TableHead>
+              <TableHead className={`text-right ${CRM_SURFACES.textMuted}`}>Acciones</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -236,10 +311,12 @@ export const TechniciansRankingTable = ({
               const hasResolved = tech.resolvedCount > 0;
               const isEligible = tech.isEligibleForPodium ?? (tech.resolvedCount >= 5);
               const durationInfo = formatDurationHours(tech.avgResolutionHours);
+              const isSelected = selection.isSelected(tech.employeeId);
 
               return (
                 <TableRow
                   key={tech.employeeId}
+                  data-state={isSelected ? "selected" : undefined}
                   className={`${CRM_SURFACES.border} transition-colors ${
                     !hasTickets || !hasResolved
                       ? "opacity-50 hover:opacity-75 bg-muted/5"
@@ -247,6 +324,13 @@ export const TechniciansRankingTable = ({
                         ? "bg-amber-500/5 font-medium hover:bg-amber-500/10"
                         : CRM_SURFACES.hover
                   }`}>
+                  <TableCell>
+                    <TableSelectCheckbox
+                      checked={isSelected}
+                      onCheckedChange={() => selection.toggle(tech.employeeId)}
+                      label={`Seleccionar ${tech.name}`}
+                    />
+                  </TableCell>
                   <TableCell className="text-center font-medium">
                     {renderRankBadge(tech.rank, hasResolved)}
                   </TableCell>
@@ -394,6 +478,17 @@ export const TechniciansRankingTable = ({
                       <span className="text-xs text-muted-foreground/70 font-mono">0 pts</span>
                     )}
                   </TableCell>
+                  <TableCell className="text-right">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      aria-label={`Exportar métricas de ${tech.name}`}
+                      onClick={() => exportTechnicians([tech])}>
+                      <Download className="size-3.5" aria-hidden="true" />
+                      Exportar
+                    </Button>
+                  </TableCell>
                 </TableRow>
               );
             })}
@@ -401,5 +496,6 @@ export const TechniciansRankingTable = ({
         </Table>
       </div>
     </Card>
+    </div>
   );
 };

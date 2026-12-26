@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Loader2, RadioTower } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Loader2, RadioTower, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -24,6 +24,12 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { CRM_SURFACES } from "../../_lib/crm-theme";
+import { useTableSelection } from "../../_hooks/use-table-selection";
+import { BulkActionsBar } from "../shared/bulk-actions-bar";
+import {
+  headerSelectState,
+  TableSelectCheckbox,
+} from "../shared/table-select-checkbox";
 import type { Agent } from "../../_lib/types";
 
 type OnuLinkStatus = "pendiente" | "vinculado" | "no_encontrado" | "conflicto";
@@ -98,6 +104,12 @@ export const SmartOltIntegrationSettingsSection = ({
   const [linkCounts, setLinkCounts] = useState<OnuLinkCounts | null>(null);
   const [isLoadingLinks, setIsLoadingLinks] = useState(false);
   const [isLinking, setIsLinking] = useState(false);
+  const linkItemIds = useMemo(() => linkItems.map((item) => item.clientId), [linkItems]);
+  const selection = useTableSelection(linkItemIds);
+  const selectedLinkItems = useMemo(
+    () => linkItems.filter((item) => selection.selectedIds.includes(item.clientId)),
+    [linkItems, selection.selectedIds],
+  );
   const [linkLabel, setLinkLabel] = useState("");
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkLogs, setLinkLogs] = useState<OnuLinkLog[]>([]);
@@ -163,6 +175,10 @@ export const SmartOltIntegrationSettingsSection = ({
   useEffect(() => {
     void loadLinks();
   }, [loadLinks]);
+
+  useEffect(() => {
+    selection.clear();
+  }, [linkStatus, linkPage]);
 
   useEffect(() => {
     const list = linkLogRef.current;
@@ -231,7 +247,7 @@ export const SmartOltIntegrationSettingsSection = ({
     }
   };
 
-  const handleRetryMissing = async () => {
+  const retryOnuLinks = async (clientIds?: number[]) => {
     if (!currentAgent || !isAdmin || isLinking) return;
     setIsLinking(true);
     try {
@@ -241,6 +257,7 @@ export const SmartOltIntegrationSettingsSection = ({
         body: JSON.stringify({
           agent_id: currentAgent.id,
           action: "retry_missing",
+          ...(clientIds?.length ? { client_ids: clientIds } : {}),
         }),
       });
       const payload = (await response.json()) as {
@@ -251,8 +268,9 @@ export const SmartOltIntegrationSettingsSection = ({
       if (!response.ok) throw new Error(payload.error || "No se pudo reabrir la cola");
       setLinkCounts(payload.counts || null);
       toast.success(
-        `${payload.reset || 0} clientes no encontrados volvieron a la cola.`,
+        `${payload.reset || 0} clientes volvieron a la cola de vinculación.`,
       );
+      selection.clear();
       if (linkStatus !== "pendiente" || linkPage !== 1) {
         setLinkStatus("pendiente");
         setLinkPage(1);
@@ -264,6 +282,21 @@ export const SmartOltIntegrationSettingsSection = ({
     } finally {
       setIsLinking(false);
     }
+  };
+
+  const handleRetryMissing = async () => {
+    await retryOnuLinks();
+  };
+
+  const handleRetrySelected = async () => {
+    const retryableIds = selectedLinkItems
+      .filter((item) => item.status === "no_encontrado" || item.status === "conflicto")
+      .map((item) => item.clientId);
+    if (!retryableIds.length) {
+      toast.error("Ningún cliente seleccionado se puede reintentar");
+      return;
+    }
+    await retryOnuLinks(retryableIds);
   };
 
   const handleSave = async () => {
@@ -408,37 +441,94 @@ export const SmartOltIntegrationSettingsSection = ({
               Cargando clientes…
             </p>
           ) : linkItems.length ? (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Cliente</TableHead>
-                  <TableHead>Abonado</TableHead>
-                  <TableHead>Cédula</TableHead>
-                  <TableHead>Estado</TableHead>
-                  <TableHead>ONU</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {linkItems.map((item) => (
-                  <TableRow key={item.clientId}>
-                    <TableCell>{item.name || "Sin nombre"}</TableCell>
-                    <TableCell className="font-mono text-xs">{item.subscriberNumber || "—"}</TableCell>
-                    <TableCell>{item.cedula || "—"}</TableCell>
-                    <TableCell>
-                      <Badge variant="secondary">{statusLabel(item.status)}</Badge>
-                      {item.message ? (
-                        <span className={`mt-1 block text-xs ${CRM_SURFACES.textMuted}`}>
-                          {item.message}
-                        </span>
-                      ) : null}
-                    </TableCell>
-                    <TableCell className="max-w-48 truncate font-mono text-xs">
-                      {item.onuExternalIds.length ? item.onuExternalIds.join(", ") : "—"}
-                    </TableCell>
+            <div className="space-y-3">
+              <BulkActionsBar
+                selectedCount={selection.selectedIds.length}
+                noun={
+                  selection.selectedIds.length === 1
+                    ? "cliente seleccionado"
+                    : "clientes seleccionados"
+                }
+                disabled={isLinking}
+                onClear={selection.clear}>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={isLinking}
+                  onClick={() => void handleRetrySelected()}>
+                  <RotateCcw className="size-3.5" aria-hidden="true" />
+                  Reintentar seleccionados
+                </Button>
+              </BulkActionsBar>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="w-10">
+                      <TableSelectCheckbox
+                        checked={headerSelectState(selection.allSelected, selection.someSelected)}
+                        onCheckedChange={selection.toggleAll}
+                        disabled={!linkItems.length || isLinking}
+                        label="Seleccionar todos los clientes de esta página"
+                      />
+                    </TableHead>
+                    <TableHead>Cliente</TableHead>
+                    <TableHead>Abonado</TableHead>
+                    <TableHead>Cédula</TableHead>
+                    <TableHead>Estado</TableHead>
+                    <TableHead>ONU</TableHead>
+                    <TableHead className="text-right">Acciones</TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                </TableHeader>
+                <TableBody>
+                  {linkItems.map((item) => {
+                    const isSelected = selection.isSelected(item.clientId);
+                    const canRetry =
+                      item.status === "no_encontrado" || item.status === "conflicto";
+                    return (
+                      <TableRow
+                        key={item.clientId}
+                        data-state={isSelected ? "selected" : undefined}>
+                        <TableCell>
+                          <TableSelectCheckbox
+                            checked={isSelected}
+                            onCheckedChange={() => selection.toggle(item.clientId)}
+                            disabled={isLinking}
+                            label={`Seleccionar ${item.name || "cliente"}`}
+                          />
+                        </TableCell>
+                        <TableCell>{item.name || "Sin nombre"}</TableCell>
+                        <TableCell className="font-mono text-xs">{item.subscriberNumber || "—"}</TableCell>
+                        <TableCell>{item.cedula || "—"}</TableCell>
+                        <TableCell>
+                          <Badge variant="secondary">{statusLabel(item.status)}</Badge>
+                          {item.message ? (
+                            <span className={`mt-1 block text-xs ${CRM_SURFACES.textMuted}`}>
+                              {item.message}
+                            </span>
+                          ) : null}
+                        </TableCell>
+                        <TableCell className="max-w-48 truncate font-mono text-xs">
+                          {item.onuExternalIds.length ? item.onuExternalIds.join(", ") : "—"}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={!canRetry || isLinking}
+                            aria-label={`Reintentar vinculación de ${item.name || "cliente"}`}
+                            onClick={() => void retryOnuLinks([item.clientId])}>
+                            <RotateCcw className="size-3.5" aria-hidden="true" />
+                            Reintentar
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
           ) : (
             <p className={`text-sm ${CRM_SURFACES.textMuted}`}>No hay clientes en este estado.</p>
           )}

@@ -211,6 +211,7 @@ export const CrmShell = () => {
                 onCreateClient={crm.createClient}
                 onUpdateClient={crm.updateClient}
                 onDeleteClient={crm.deleteClient}
+                onBulkDeleteClients={crm.bulkDeleteClients}
               />
             ) : null}
             {activeView === "payments" ? (

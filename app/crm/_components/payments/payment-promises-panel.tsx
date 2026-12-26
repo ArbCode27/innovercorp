@@ -44,6 +44,12 @@ import {
 import { clientRecordMatchesQuery } from "@/lib/crm-client-search";
 import { CRM_STORAGE_KEY } from "../../_lib/constants";
 import { CRM_SURFACES } from "../../_lib/crm-theme";
+import { useTableSelection } from "../../_hooks/use-table-selection";
+import { BulkActionsBar } from "../shared/bulk-actions-bar";
+import {
+  headerSelectState,
+  TableSelectCheckbox,
+} from "../shared/table-select-checkbox";
 import { PaymentsPagination } from "./payments-filters";
 
 type PromiseRow = {
@@ -131,6 +137,8 @@ export const PaymentPromisesPanel = ({
   const [page, setPage] = useState(1);
   const [actingId, setActingId] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
+  const [bulkConfirm, setBulkConfirm] = useState<"disable" | "delete" | null>(null);
+  const [isBulkProcessing, setIsBulkProcessing] = useState(false);
   const actingRef = useRef(false);
 
   const load = useCallback(async (mode: "initial" | "refresh" = "initial") => {
@@ -167,10 +175,6 @@ export const PaymentPromisesPanel = ({
     return () => window.clearInterval(timer);
   }, []);
 
-  useEffect(() => {
-    setPage(1);
-  }, [searchTerm, statusFilter]);
-
   const filteredRows = useMemo(() => {
     return rows.filter((row) => {
       if (statusFilter !== "all" && row.status !== statusFilter) return false;
@@ -189,7 +193,18 @@ export const PaymentPromisesPanel = ({
   const pageCount = Math.max(1, Math.ceil(filteredRows.length / PAGE_SIZE));
   const safePage = Math.min(page, pageCount);
   const pageRows = filteredRows.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+  const pagePromiseIds = useMemo(() => pageRows.map((row) => row.id), [pageRows]);
+  const selection = useTableSelection(pagePromiseIds);
+  const selectedRows = useMemo(
+    () => rows.filter((row) => selection.selectedIds.includes(row.id)),
+    [rows, selection.selectedIds],
+  );
   const hasFilters = searchTerm.trim().length > 0 || statusFilter !== "all";
+
+  useEffect(() => {
+    setPage(1);
+    selection.clear();
+  }, [searchTerm, statusFilter]);
 
   const handleClearFilters = () => {
     setSearchTerm("");
@@ -240,6 +255,79 @@ export const PaymentPromisesPanel = ({
   const handleConfirmAction = () => {
     if (!confirmAction) return;
     void runAction(confirmAction.row, confirmAction.action);
+  };
+
+  const runBulkAction = async (action: PromiseAction) => {
+    const agentId = readAgentId();
+    if (!agentId || actingRef.current || !selectedRows.length) return;
+
+    const targets = selectedRows.filter((row) => {
+      if (action === "retry") return row.status === "failed";
+      if (action === "disable") return canDisablePaymentPromise(row.status);
+      return true;
+    });
+
+    if (!targets.length) {
+      toast.error("Ninguna promesa seleccionada admite esta acción");
+      setBulkConfirm(null);
+      return;
+    }
+
+    actingRef.current = true;
+    setIsBulkProcessing(true);
+    let succeeded = 0;
+    let failed = 0;
+
+    try {
+      for (const row of targets) {
+        try {
+          const response = await fetch("/api/crm/smartolt/promises", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              agent_id: agentId,
+              promise_id: row.id,
+              action,
+            }),
+          });
+          const payload = (await response.json()) as { error?: string };
+          if (!response.ok) throw new Error(payload.error || "No se pudo completar la acción");
+          succeeded += 1;
+        } catch {
+          failed += 1;
+        }
+      }
+      setBulkConfirm(null);
+      selection.clear();
+      await load("refresh");
+      onPromisesChanged?.();
+    } finally {
+      actingRef.current = false;
+      setIsBulkProcessing(false);
+    }
+
+    if (succeeded) {
+      const label =
+        action === "retry"
+          ? succeeded === 1
+            ? "Se reintentó 1 promesa"
+            : `Se reintentaron ${succeeded} promesas`
+          : action === "disable"
+            ? succeeded === 1
+              ? "Se inhabilitó 1 promesa"
+              : `Se inhabilitaron ${succeeded} promesas`
+            : succeeded === 1
+              ? "Se eliminó 1 promesa"
+              : `Se eliminaron ${succeeded} promesas`;
+      toast.success(label);
+    }
+    if (failed) {
+      toast.error(
+        failed === 1
+          ? "No se pudo completar la acción en 1 promesa"
+          : `No se pudo completar la acción en ${failed} promesas`,
+      );
+    }
   };
 
   const confirmLabel = confirmAction ? clientLabel(confirmAction.row) : "";
@@ -319,11 +407,54 @@ export const PaymentPromisesPanel = ({
         ) : null}
       </div>
 
+      <BulkActionsBar
+        selectedCount={selection.selectedIds.length}
+        noun={
+          selection.selectedIds.length === 1
+            ? "promesa seleccionada"
+            : "promesas seleccionadas"
+        }
+        disabled={isBulkProcessing || actingId !== null}
+        onClear={selection.clear}>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={isBulkProcessing || actingId !== null}
+          onClick={() => void runBulkAction("retry")}>
+          Reintentar seleccionadas
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={isBulkProcessing || actingId !== null}
+          onClick={() => setBulkConfirm("disable")}>
+          Inhabilitar seleccionadas
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="destructive"
+          disabled={isBulkProcessing || actingId !== null}
+          onClick={() => setBulkConfirm("delete")}>
+          Eliminar seleccionadas
+        </Button>
+      </BulkActionsBar>
+
       <Card className="overflow-hidden py-0">
         <Table className="min-w-[1080px]">
           <TableHeader>
             <TableRow className="bg-muted/40 hover:bg-muted/40">
-              <TableHead className="pl-4">Cliente</TableHead>
+              <TableHead className="w-10 pl-4">
+                <TableSelectCheckbox
+                  checked={headerSelectState(selection.allSelected, selection.someSelected)}
+                  onCheckedChange={selection.toggleAll}
+                  disabled={!pageRows.length}
+                  label="Seleccionar todas las promesas de esta página"
+                />
+              </TableHead>
+              <TableHead>Cliente</TableHead>
               <TableHead>Cédula</TableHead>
               <TableHead>ONUs</TableHead>
               <TableHead>Pago / mensualidad</TableHead>
@@ -336,7 +467,7 @@ export const PaymentPromisesPanel = ({
           <TableBody>
             {pageRows.length === 0 ? (
               <TableRow className="hover:bg-transparent">
-                <TableCell colSpan={8} className="h-28 text-center">
+                <TableCell colSpan={9} className="h-28 text-center">
                   <p className="font-medium">
                     {isLoading
                       ? "Cargando promesas…"
@@ -366,7 +497,8 @@ export const PaymentPromisesPanel = ({
                     ? PROMISE_REASON_LABELS[row.skip_reason] || row.skip_reason
                     : null;
                 const canDisable = canDisablePaymentPromise(row.status);
-                const busy = actingId === row.id;
+                const busy = actingId === row.id || isBulkProcessing;
+                const isSelected = selection.isSelected(row.id);
                 const onuLabel = row.onu_external_ids.length
                   ? row.onu_external_ids.join(", ")
                   : "";
@@ -374,9 +506,17 @@ export const PaymentPromisesPanel = ({
                 return (
                   <TableRow
                     key={row.id}
-                    data-state={busy ? "selected" : undefined}
+                    data-state={isSelected || busy ? "selected" : undefined}
                     className={expired ? "bg-amber-50 hover:bg-amber-100/80 dark:bg-amber-950/30 dark:hover:bg-amber-950/50" : undefined}>
-                    <TableCell className="pl-4 font-medium">
+                    <TableCell className="pl-4">
+                      <TableSelectCheckbox
+                        checked={isSelected}
+                        onCheckedChange={() => selection.toggle(row.id)}
+                        disabled={busy}
+                        label={`Seleccionar promesa de ${clientLabel(row)}`}
+                      />
+                    </TableCell>
+                    <TableCell className="font-medium">
                       <span className="block max-w-[220px] truncate">
                         {row.client_name || "Sin nombre"}
                       </span>
@@ -528,6 +668,50 @@ export const PaymentPromisesPanel = ({
                 : confirmAction?.action === "delete"
                   ? "Eliminar"
                   : "Inhabilitar"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={bulkConfirm !== null}
+        onOpenChange={(open) => {
+          if (!open && !isBulkProcessing) setBulkConfirm(null);
+        }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {bulkConfirm === "delete"
+                ? "Eliminar promesas seleccionadas"
+                : "Inhabilitar servicios seleccionados"}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {bulkConfirm === "delete"
+                ? `Se eliminarán ${selectedRows.length} promesas. El servicio de cada cliente quedará como está ahora. Esta acción no se puede deshacer.`
+                : `Se cortará el servicio de las promesas seleccionadas que aún se puedan inhabilitar.`}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={isBulkProcessing}>Cancelar</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={isBulkProcessing || !bulkConfirm}
+              className={
+                bulkConfirm === "delete"
+                  ? "bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                  : undefined
+              }
+              onClick={(event) => {
+                event.preventDefault();
+                if (!bulkConfirm) return;
+                void runBulkAction(bulkConfirm);
+              }}>
+              {isBulkProcessing
+                ? bulkConfirm === "delete"
+                  ? "Eliminando…"
+                  : "Inhabilitando…"
+                : bulkConfirm === "delete"
+                  ? "Eliminar seleccionadas"
+                  : "Inhabilitar seleccionadas"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
